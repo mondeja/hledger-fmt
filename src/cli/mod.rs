@@ -167,40 +167,47 @@ fn write_stdout(content: &[u8]) {
 #[inline(never)]
 fn print_diff(original: &[u8], formatted: &str) {
     use similar::{ChangeTag, TextDiff};
+    use std::io::Write;
 
     let content_as_str = String::from_utf8_lossy(original);
     let diff = TextDiff::from_lines(content_as_str.as_ref(), formatted);
 
-    for change in diff.iter_all_changes() {
-        #[cfg(not(feature = "color"))]
-        {
-            let line = match change.tag() {
-                ChangeTag::Delete => format!("- {change}"),
-                ChangeTag::Insert => format!("+ {change}"),
-                ChangeTag::Equal => format!("  {change}"),
-            };
-            eprint!("{line}");
-        }
+    // lock STDERR once and buffer the lines, instead of writing each one
+    #[cfg(feature = "color")]
+    let stderr = anstream::stderr().lock();
+    #[cfg(not(feature = "color"))]
+    let stderr = std::io::stderr().lock();
+    let mut out = std::io::BufWriter::new(stderr);
 
-        #[cfg(feature = "color")]
-        {
-            let line = match change.tag() {
-                ChangeTag::Delete => {
-                    let bright_red =
-                        anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::BrightRed.into()));
-                    format!("{bright_red}- {change}{bright_red:#}")
-                }
-                ChangeTag::Insert => {
-                    let bright_green = anstyle::Style::new()
-                        .fg_color(Some(anstyle::AnsiColor::BrightGreen.into()));
-                    format!("{bright_green}+ {change}{bright_green:#}")
-                }
-                ChangeTag::Equal => {
-                    let dimmed = anstyle::Style::new().dimmed();
-                    format!("{dimmed}  {change}{dimmed:#}")
-                }
-            };
-            anstream::eprint!("{line}");
+    #[cfg(feature = "color")]
+    let (bright_red, bright_green, dimmed) = (
+        anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::BrightRed.into())),
+        anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::BrightGreen.into())),
+        anstyle::Style::new().dimmed(),
+    );
+
+    let result = diff
+        .iter_all_changes()
+        .try_for_each(|change| {
+            #[cfg(not(feature = "color"))]
+            match change.tag() {
+                ChangeTag::Delete => write!(out, "- {change}"),
+                ChangeTag::Insert => write!(out, "+ {change}"),
+                ChangeTag::Equal => write!(out, "  {change}"),
+            }
+
+            #[cfg(feature = "color")]
+            match change.tag() {
+                ChangeTag::Delete => write!(out, "{bright_red}- {change}{bright_red:#}"),
+                ChangeTag::Insert => write!(out, "{bright_green}+ {change}{bright_green:#}"),
+                ChangeTag::Equal => write!(out, "{dimmed}  {change}{dimmed:#}"),
+            }
+        })
+        .and_then(|()| out.flush());
+    if let Err(e) = result {
+        // same behaviour as `anstream::eprint!`
+        if e.kind() != std::io::ErrorKind::BrokenPipe {
+            panic!("failed printing to stderr: {e}");
         }
     }
 }

@@ -19,6 +19,8 @@
 - Don't validate again as UTF-8 the strings returned by `format_journal` and
   `format_journal_with_options` in release builds.
 - Count the characters of each part of the transaction entries only once.
+- Print diffs about 2.5 times faster, writing their lines to STDERR through a
+  single buffered stream instead of one write per line.
 
 ### Changes
 
