@@ -362,30 +362,9 @@ fn extend_entry(
 mod spaces {
     use crate::Vec;
 
-    /// Compile-time array of spaces, to avoid allocating strings at runtime
-    /// using `" ".repeat(n)` for common space counts.
-    const SPACES_64: [u8; 64] = [b' '; 64];
-
+    /// Append `n` spaces to the buffer
     #[inline(always)]
     pub fn extend(buffer: &mut Vec<u8>, n: usize) {
-        // Fast paths for common values to avoid slice operations overhead
-        match n {
-            0 => (),                // No-op for zero spaces
-            1 => buffer.push(b' '), // Direct push for single space
-            2..=64 => {
-                buffer.extend_from_slice(&SPACES_64[..n]);
-            }
-            _ => {
-                // For very large counts, use a more efficient approach
-                buffer.reserve(n);
-                let old_len = buffer.len();
-                // SAFETY: We just reserved exactly n bytes
-                unsafe {
-                    let ptr = buffer.as_mut_ptr().add(old_len);
-                    core::ptr::write_bytes(ptr, b' ', n);
-                    buffer.set_len(old_len + n);
-                }
-            }
-        }
+        buffer.resize(buffer.len() + n, b' ');
     }
 }
