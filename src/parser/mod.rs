@@ -55,17 +55,8 @@ pub enum JournalCstNode<'a> {
         entries: Vec<TransactionNode<'a>>,
         /// Indent of the first transaction entry (u16 max: 65,535 - more than sufficient)
         first_entry_indent: u16,
-        /// Maximum length of the entry names (u16 max: 65,535 - more than sufficient)
-        max_entry_name_len: u16,
-
-        max_entry_value_first_part_before_decimals_len: u16,
-        max_entry_value_first_part_after_decimals_len: u16,
-        max_entry_value_first_separator_len: u16,
-        max_entry_value_second_part_before_decimals_len: u16,
-        max_entry_value_second_part_after_decimals_len: u16,
-        max_entry_value_second_separator_len: u16,
-        max_entry_value_third_part_before_decimals_len: u16,
-        max_entry_value_third_part_after_decimals_len: u16,
+        /// Maximum widths of the parts of the entries, to align them
+        widths: EntryWidths,
     },
 }
 
@@ -139,24 +130,71 @@ pub enum DirectiveNode<'a> {
 pub struct TransactionEntry<'a> {
     /// Entry name
     pub name: ByteStr<'a>,
-    pub value_first_part_before_decimals: ByteStr<'a>,
-    pub value_first_part_after_decimals: ByteStr<'a>,
-    pub value_first_separator: ByteStr<'a>,
-    pub value_second_part_before_decimals: ByteStr<'a>,
-    pub value_second_part_after_decimals: ByteStr<'a>,
-    pub value_second_separator: ByteStr<'a>,
-    pub value_third_part_before_decimals: ByteStr<'a>,
-    pub value_third_part_after_decimals: ByteStr<'a>,
+    /// Amounts of the entry value, like an amount, its cost and a balance
+    /// assertion, empty when not present
+    pub amounts: [EntryAmount<'a>; 3],
+    /// Separators between the amounts (`@`, `@@`, `=`, `==`...)
+    pub separators: [ByteStr<'a>; 2],
     /// Comment associated with the entry
     pub comment: Option<InlineComment<'a>>,
-    /// Cached character counts
+    /// Cached character count of the name
     pub(crate) name_chars_count: u16,
-    pub(crate) value_first_part_before_decimals_chars_count: u16,
-    pub(crate) value_first_part_after_decimals_chars_count: u16,
-    pub(crate) value_second_part_before_decimals_chars_count: u16,
-    pub(crate) value_second_part_after_decimals_chars_count: u16,
-    pub(crate) value_third_part_before_decimals_chars_count: u16,
-    pub(crate) value_third_part_after_decimals_chars_count: u16,
+    /// Cached character counts of the parts before and after the decimals of
+    /// each amount, kept together here to avoid padding inside the amounts
+    pub(crate) amounts_chars_counts: [(u16, u16); 3],
+}
+
+/// An amount of a transaction entry value, split by its decimals to align them
+#[cfg_attr(any(test, feature = "tracing"), derive(Debug, PartialEq))]
+pub struct EntryAmount<'a> {
+    /// Part before the decimals, like the sign, the commodity and the units
+    pub before_decimals: ByteStr<'a>,
+    /// Rest of the amount, like the decimal mark, the decimals and the commodity
+    pub after_decimals: ByteStr<'a>,
+}
+
+impl<'a> EntryAmount<'a> {
+    /// Character counts of the parts before and after the decimals
+    #[inline]
+    fn chars_counts(&self) -> (u16, u16) {
+        (
+            self.before_decimals.chars_count() as u16,
+            self.after_decimals.chars_count() as u16,
+        )
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.before_decimals.is_empty() && self.after_decimals.is_empty()
+    }
+}
+
+/// Maximum widths, in characters, of the parts of the entries of a
+/// transaction, to align them (u16 max: 65,535 - more than sufficient)
+#[derive(Default, Clone, Copy)]
+#[cfg_attr(any(test, feature = "tracing"), derive(Debug, PartialEq))]
+pub struct EntryWidths {
+    /// Width of the entry names
+    pub(crate) name: u16,
+    /// Widths of the parts before and after the decimals of each amount
+    pub(crate) amounts: [(u16, u16); 3],
+    /// Widths of the separators between amounts
+    pub(crate) separators: [u16; 2],
+}
+
+impl EntryWidths {
+    /// Widen the widths to fit the parts of the entry
+    #[inline]
+    fn update(&mut self, entry: &TransactionEntry) {
+        self.name = self.name.max(entry.name_chars_count);
+        for (width, counts) in self.amounts.iter_mut().zip(&entry.amounts_chars_counts) {
+            width.0 = width.0.max(counts.0);
+            width.1 = width.1.max(counts.1);
+        }
+        for (width, separator) in self.separators.iter_mut().zip(&entry.separators) {
+            *width = (*width).max(separator.len() as u16);
+        }
+    }
 }
 
 /// A transaction entry or a single line comment
@@ -187,16 +225,8 @@ struct ParserTempData<'a> {
     transaction_has_no_comment_entries: bool,
     /// Indent of the first transaction entry (u16 max: 65,535 - more than sufficient)
     first_entry_indent: u16,
-    /// Maximum length of the entry names (u16 max: 65,535 - more than sufficient)
-    max_entry_name_len: u16,
-    max_entry_value_first_part_before_decimals_len: u16,
-    max_entry_value_first_part_after_decimals_len: u16,
-    max_entry_value_first_separator_len: u16,
-    max_entry_value_second_part_before_decimals_len: u16,
-    max_entry_value_second_part_after_decimals_len: u16,
-    max_entry_value_second_separator_len: u16,
-    max_entry_value_third_part_before_decimals_len: u16,
-    max_entry_value_third_part_after_decimals_len: u16,
+    /// Maximum widths of the parts of the entries, to align them
+    entry_widths: EntryWidths,
 }
 
 impl<'a> ParserTempData<'a> {
@@ -785,7 +815,6 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
         data.first_entry_indent = indent as u16;
     }
     let name_chars_count = entry_name.chars_count() as u16;
-    data.max_entry_name_len = data.max_entry_name_len.max(name_chars_count);
 
     let mut inside_entry_value = false;
     let mut comment = None;
@@ -832,70 +861,23 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
     }
 
     let entry_value = &line[entry_value_start..entry_value_end];
-    let p = parse_entry_value(entry_value);
+    let EntryValue {
+        amounts,
+        separators,
+    } = parse_entry_value(entry_value);
+    let entry = TransactionEntry {
+        name: entry_name,
+        amounts_chars_counts: core::array::from_fn(|k| amounts[k].chars_counts()),
+        amounts,
+        separators,
+        comment,
+        name_chars_count,
+    };
 
-    // count the characters of each part once, to align them and cache them
-    let value_first_part_before_decimals_chars_count =
-        p.first_part_before_decimals.chars_count() as u16;
-    let value_first_part_after_decimals_chars_count =
-        p.first_part_after_decimals.chars_count() as u16;
-    let value_second_part_before_decimals_chars_count =
-        p.second_part_before_decimals.chars_count() as u16;
-    let value_second_part_after_decimals_chars_count =
-        p.second_part_after_decimals.chars_count() as u16;
-    let value_third_part_before_decimals_chars_count =
-        p.third_part_before_decimals.chars_count() as u16;
-    let value_third_part_after_decimals_chars_count =
-        p.third_part_after_decimals.chars_count() as u16;
-
-    data.max_entry_value_first_part_before_decimals_len = data
-        .max_entry_value_first_part_before_decimals_len
-        .max(value_first_part_before_decimals_chars_count);
-    data.max_entry_value_first_part_after_decimals_len = data
-        .max_entry_value_first_part_after_decimals_len
-        .max(value_first_part_after_decimals_chars_count);
-    data.max_entry_value_first_separator_len = data
-        .max_entry_value_first_separator_len
-        .max(p.first_separator.len() as u16);
-    data.max_entry_value_second_part_before_decimals_len = data
-        .max_entry_value_second_part_before_decimals_len
-        .max(value_second_part_before_decimals_chars_count);
-    data.max_entry_value_second_part_after_decimals_len = data
-        .max_entry_value_second_part_after_decimals_len
-        .max(value_second_part_after_decimals_chars_count);
-    data.max_entry_value_second_separator_len = data
-        .max_entry_value_second_separator_len
-        .max(p.second_separator.len() as u16);
-    data.max_entry_value_third_part_before_decimals_len = data
-        .max_entry_value_third_part_before_decimals_len
-        .max(value_third_part_before_decimals_chars_count);
-    data.max_entry_value_third_part_after_decimals_len = data
-        .max_entry_value_third_part_after_decimals_len
-        .max(value_third_part_after_decimals_chars_count);
-
+    data.entry_widths.update(&entry);
     data.transaction_has_no_comment_entries = true;
     data.transaction_entries
-        .push(TransactionNode::TransactionEntry(Box::new(
-            TransactionEntry {
-                name: entry_name,
-                value_first_part_before_decimals: p.first_part_before_decimals,
-                value_first_part_after_decimals: p.first_part_after_decimals,
-                value_first_separator: p.first_separator,
-                value_second_part_before_decimals: p.second_part_before_decimals,
-                value_second_part_after_decimals: p.second_part_after_decimals,
-                value_second_separator: p.second_separator,
-                value_third_part_before_decimals: p.third_part_before_decimals,
-                value_third_part_after_decimals: p.third_part_after_decimals,
-                comment,
-                name_chars_count,
-                value_first_part_before_decimals_chars_count,
-                value_first_part_after_decimals_chars_count,
-                value_second_part_before_decimals_chars_count,
-                value_second_part_after_decimals_chars_count,
-                value_third_part_before_decimals_chars_count,
-                value_third_part_after_decimals_chars_count,
-            },
-        )));
+        .push(TransactionNode::TransactionEntry(Box::new(entry)));
 }
 
 #[cfg_attr(
@@ -974,35 +956,12 @@ fn save_transaction<'a>(
         title_comment: data.transaction_title_comment.take(),
         entries: core::mem::take(&mut data.transaction_entries),
         first_entry_indent: data.first_entry_indent,
-        max_entry_name_len: data.max_entry_name_len,
-        max_entry_value_first_part_before_decimals_len: data
-            .max_entry_value_first_part_before_decimals_len,
-        max_entry_value_first_part_after_decimals_len: data
-            .max_entry_value_first_part_after_decimals_len,
-        max_entry_value_first_separator_len: data.max_entry_value_first_separator_len,
-        max_entry_value_second_part_before_decimals_len: data
-            .max_entry_value_second_part_before_decimals_len,
-        max_entry_value_second_part_after_decimals_len: data
-            .max_entry_value_second_part_after_decimals_len,
-        max_entry_value_second_separator_len: data.max_entry_value_second_separator_len,
-        max_entry_value_third_part_before_decimals_len: data
-            .max_entry_value_third_part_before_decimals_len,
-        max_entry_value_third_part_after_decimals_len: data
-            .max_entry_value_third_part_after_decimals_len,
+        widths: core::mem::take(&mut data.entry_widths),
     });
     data.transaction_title_byte_start = 0;
     data.transaction_title_byte_end = 0;
     data.transaction_has_no_comment_entries = false;
     data.first_entry_indent = 0;
-    data.max_entry_name_len = 0;
-    data.max_entry_value_first_part_before_decimals_len = 0;
-    data.max_entry_value_first_part_after_decimals_len = 0;
-    data.max_entry_value_first_separator_len = 0;
-    data.max_entry_value_second_part_before_decimals_len = 0;
-    data.max_entry_value_second_part_after_decimals_len = 0;
-    data.max_entry_value_second_separator_len = 0;
-    data.max_entry_value_third_part_before_decimals_len = 0;
-    data.max_entry_value_third_part_after_decimals_len = 0;
 }
 
 #[inline(always)]
@@ -1420,15 +1379,9 @@ unsafe fn maybe_start_with_directive(line: &[u8]) -> Option<&[u8]> {
 ///
 /// In order to format the transaction entries, we must extract each part of the value
 /// with their size in unit and decimal parts.
-pub(crate) struct EntryValueParserReturn<'a> {
-    pub first_part_before_decimals: ByteStr<'a>,
-    pub first_part_after_decimals: ByteStr<'a>,
-    pub first_separator: ByteStr<'a>,
-    pub second_part_before_decimals: ByteStr<'a>,
-    pub second_part_after_decimals: ByteStr<'a>,
-    pub second_separator: ByteStr<'a>,
-    pub third_part_before_decimals: ByteStr<'a>,
-    pub third_part_after_decimals: ByteStr<'a>,
+pub(crate) struct EntryValue<'a> {
+    pub amounts: [EntryAmount<'a>; 3],
+    pub separators: [ByteStr<'a>; 2],
 }
 
 /// Range of bytes of an entry value
@@ -1487,7 +1440,7 @@ const fn is_separator_char(c: u8) -> bool {
 
 /// Split an entry value in up to three amounts, the separators between them,
 /// and each amount in the part before its decimals and the rest.
-pub(crate) fn parse_entry_value(value: &[u8]) -> EntryValueParserReturn<'_> {
+pub(crate) fn parse_entry_value(value: &[u8]) -> EntryValue<'_> {
     use EntryValuePhase::*;
 
     let mut amounts = [Span::default(); 3];
@@ -1590,19 +1543,16 @@ pub(crate) fn parse_entry_value(value: &[u8]) -> EntryValueParserReturn<'_> {
         amount.trim_end(value);
     }
 
-    let [first, second, third] = amounts
-        .map(|span| split_value_in_before_decimals_after_decimals(&value[span.start..span.end]));
-    let [first_separator, second_separator] = separators.map(|span| &value[span.start..span.end]);
-
-    EntryValueParserReturn {
-        first_part_before_decimals: ByteStr::from(first.0),
-        first_part_after_decimals: ByteStr::from(first.1),
-        first_separator: ByteStr::from(first_separator),
-        second_part_before_decimals: ByteStr::from(second.0),
-        second_part_after_decimals: ByteStr::from(second.1),
-        second_separator: ByteStr::from(second_separator),
-        third_part_before_decimals: ByteStr::from(third.0),
-        third_part_after_decimals: ByteStr::from(third.1),
+    EntryValue {
+        amounts: amounts.map(|span| {
+            let (before_decimals, after_decimals) =
+                split_value_in_before_decimals_after_decimals(&value[span.start..span.end]);
+            EntryAmount {
+                before_decimals: ByteStr::from(before_decimals),
+                after_decimals: ByteStr::from(after_decimals),
+            }
+        }),
+        separators: separators.map(|span| ByteStr::from(&value[span.start..span.end])),
     }
 }
 
@@ -1728,47 +1678,47 @@ mod test {
     fn test_entry_value_parser_stock_lot() {
         let p = parse_entry_value("0.0 AAAA  =  2.0 AAAA  @   $1.50".as_bytes());
 
-        assert_eq!(p.first_part_before_decimals, "0".as_bytes().into());
-        assert_eq!(p.first_part_after_decimals, ".0 AAAA".as_bytes().into());
-        assert_eq!(p.first_separator, "=".as_bytes().into());
-        assert_eq!(p.second_part_before_decimals, "2".as_bytes().into());
-        assert_eq!(p.second_part_after_decimals, ".0 AAAA".as_bytes().into());
-        assert_eq!(p.second_separator, "@".as_bytes().into());
-        assert_eq!(p.third_part_before_decimals, "$1".as_bytes().into());
-        assert_eq!(p.third_part_after_decimals, ".50".as_bytes().into());
+        assert_eq!(p.amounts[0].before_decimals, "0".as_bytes().into());
+        assert_eq!(p.amounts[0].after_decimals, ".0 AAAA".as_bytes().into());
+        assert_eq!(p.separators[0], "=".as_bytes().into());
+        assert_eq!(p.amounts[1].before_decimals, "2".as_bytes().into());
+        assert_eq!(p.amounts[1].after_decimals, ".0 AAAA".as_bytes().into());
+        assert_eq!(p.separators[1], "@".as_bytes().into());
+        assert_eq!(p.amounts[2].before_decimals, "$1".as_bytes().into());
+        assert_eq!(p.amounts[2].after_decimals, ".50".as_bytes().into());
     }
 
     #[test]
     fn test_entry_value_parser_chocolate_balance() {
         let p = parse_entry_value(br#"0 "Chocolate Frogs"  =       3 "Chocolate Frogs""#);
 
-        assert_eq!(p.first_part_before_decimals, "0".as_bytes().into());
+        assert_eq!(p.amounts[0].before_decimals, "0".as_bytes().into());
         assert_eq!(
-            p.first_part_after_decimals,
+            p.amounts[0].after_decimals,
             " \"Chocolate Frogs\"".as_bytes().into()
         );
-        assert_eq!(p.first_separator, "=".as_bytes().into());
-        assert_eq!(p.second_part_before_decimals, "3".as_bytes().into());
+        assert_eq!(p.separators[0], "=".as_bytes().into());
+        assert_eq!(p.amounts[1].before_decimals, "3".as_bytes().into());
         assert_eq!(
-            p.second_part_after_decimals,
+            p.amounts[1].after_decimals,
             " \"Chocolate Frogs\"".as_bytes().into()
         );
-        assert_eq!(p.second_separator, "".as_bytes().into());
-        assert_eq!(p.third_part_before_decimals, "".as_bytes().into());
-        assert_eq!(p.third_part_after_decimals, "".as_bytes().into());
+        assert_eq!(p.separators[1], "".as_bytes().into());
+        assert_eq!(p.amounts[2].before_decimals, "".as_bytes().into());
+        assert_eq!(p.amounts[2].after_decimals, "".as_bytes().into());
     }
 
     #[test]
     fn test_entry_value_parser_third_part_with_extra_spaces() {
         let p = parse_entry_value(b"1 USD  @   $1.50   ");
 
-        assert_eq!(p.first_part_before_decimals, "1".as_bytes().into());
-        assert_eq!(p.first_part_after_decimals, " USD".as_bytes().into());
-        assert_eq!(p.first_separator, "@".as_bytes().into());
-        assert_eq!(p.second_part_before_decimals, "$1".as_bytes().into());
-        assert_eq!(p.second_part_after_decimals, ".50".as_bytes().into());
-        assert_eq!(p.second_separator, "".as_bytes().into());
-        assert_eq!(p.third_part_before_decimals, "".as_bytes().into());
-        assert_eq!(p.third_part_after_decimals, "".as_bytes().into());
+        assert_eq!(p.amounts[0].before_decimals, "1".as_bytes().into());
+        assert_eq!(p.amounts[0].after_decimals, " USD".as_bytes().into());
+        assert_eq!(p.separators[0], "@".as_bytes().into());
+        assert_eq!(p.amounts[1].before_decimals, "$1".as_bytes().into());
+        assert_eq!(p.amounts[1].after_decimals, ".50".as_bytes().into());
+        assert_eq!(p.separators[1], "".as_bytes().into());
+        assert_eq!(p.amounts[2].before_decimals, "".as_bytes().into());
+        assert_eq!(p.amounts[2].after_decimals, "".as_bytes().into());
     }
 }

@@ -3,7 +3,8 @@ mod tests;
 use crate::Vec;
 
 use crate::parser::{
-    Directive, DirectiveNode, IndentedComment, JournalCstNode, JournalFile, TransactionNode,
+    Directive, DirectiveNode, EntryWidths, IndentedComment, JournalCstNode, JournalFile,
+    TransactionEntry, TransactionNode,
 };
 
 pub struct FormatJournalOptions {
@@ -166,15 +167,7 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
                 title_comment,
                 entries,
                 first_entry_indent,
-                max_entry_name_len,
-                max_entry_value_first_part_before_decimals_len,
-                max_entry_value_first_part_after_decimals_len,
-                max_entry_value_first_separator_len,
-                max_entry_value_second_part_before_decimals_len,
-                max_entry_value_second_part_after_decimals_len,
-                max_entry_value_second_separator_len,
-                max_entry_value_third_part_before_decimals_len,
-                max_entry_value_third_part_after_decimals_len,
+                widths,
             } => {
                 buffer.extend_from_slice(title);
                 if let Some(comment) = title_comment {
@@ -189,55 +182,25 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
 
                 for entry in entries {
                     match entry {
-                        TransactionNode::TransactionEntry(inner) => {
-                            let e = inner.as_ref();
+                        TransactionNode::TransactionEntry(e) => {
+                            let line_start = buffer.len();
+                            extend_entry(buffer, e, *first_entry_indent, widths, entry_spacing);
 
                             if let Some(ref comment) = e.comment {
-                                // Use cached chars_count values
-                                let after_decimals_chars_count =
-                                    if !e.value_second_separator.is_empty() {
-                                        e.value_third_part_after_decimals_chars_count as usize
-                                    } else if !e.value_first_separator.is_empty() {
-                                        e.value_second_part_after_decimals_chars_count as usize
-                                    } else {
-                                        e.value_first_part_after_decimals_chars_count as usize
-                                    };
-
-                                let mut entry_line_buffer = Vec::with_capacity(e.name.len() + 32);
-                                extend_entry(
-                                    &mut entry_line_buffer,
-                                    e,
-                                    *first_entry_indent,
-                                    *max_entry_name_len,
-                                    *max_entry_value_first_part_before_decimals_len,
-                                    *max_entry_value_first_part_after_decimals_len,
-                                    *max_entry_value_first_separator_len,
-                                    *max_entry_value_second_part_before_decimals_len,
-                                    *max_entry_value_second_part_after_decimals_len,
-                                    *max_entry_value_second_separator_len,
-                                    *max_entry_value_third_part_before_decimals_len,
-                                    entry_spacing,
-                                );
-
-                                let comment_separation = if !e.value_second_separator.is_empty() {
-                                    entry_spacing
-                                        + *max_entry_value_third_part_after_decimals_len as usize
-                                        - after_decimals_chars_count
-                                } else if !e.value_first_separator.is_empty() {
-                                    entry_spacing
-                                        + *max_entry_value_second_part_after_decimals_len as usize
-                                        - after_decimals_chars_count
+                                // align the comment after the widest rest of the last amount
+                                let last = if !e.separators[1].is_empty() {
+                                    2
+                                } else if !e.separators[0].is_empty() {
+                                    1
                                 } else {
-                                    entry_spacing
-                                        + *max_entry_value_first_part_after_decimals_len as usize
-                                        - after_decimals_chars_count
+                                    0
                                 };
+                                let comment_separation = entry_spacing
+                                    + widths.amounts[last].1 as usize
+                                    - e.amounts_chars_counts[last].1 as usize;
 
                                 let entry_line_chars_count =
-                                    crate::byte_str::utf8_chars_count(&entry_line_buffer);
-
-                                buffer.append(&mut entry_line_buffer);
-
+                                    crate::byte_str::utf8_chars_count(&buffer[line_start..]);
                                 let n_spaces = if title_chars_count + 2 > entry_line_chars_count + 2
                                 {
                                     title_chars_count + 2 - entry_line_chars_count
@@ -247,21 +210,6 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
                                 push_spaces(buffer, n_spaces);
                                 buffer.push(comment.prefix as u8);
                                 buffer.extend_from_slice(&comment.content);
-                            } else {
-                                extend_entry(
-                                    buffer,
-                                    e,
-                                    *first_entry_indent,
-                                    *max_entry_name_len,
-                                    *max_entry_value_first_part_before_decimals_len,
-                                    *max_entry_value_first_part_after_decimals_len,
-                                    *max_entry_value_first_separator_len,
-                                    *max_entry_value_second_part_before_decimals_len,
-                                    *max_entry_value_second_part_after_decimals_len,
-                                    *max_entry_value_second_separator_len,
-                                    *max_entry_value_third_part_before_decimals_len,
-                                    entry_spacing,
-                                );
                             }
                             buffer.push(b'\n');
                         }
@@ -290,73 +238,44 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Write the entry name and its value, aligning each part of its amounts
 #[inline]
 fn extend_entry(
     buffer: &mut Vec<u8>,
-    entry: &crate::parser::TransactionEntry,
-    first_entry_indent: u16,
-    max_entry_name_len: u16,
-    max_entry_value_first_part_before_decimals_len: u16,
-    max_entry_value_first_part_after_decimals_len: u16,
-    max_entry_value_first_separator_len: u16,
-    max_entry_value_second_part_before_decimals_len: u16,
-    max_entry_value_second_part_after_decimals_len: u16,
-    max_entry_value_second_separator_len: u16,
-    max_entry_value_third_part_before_decimals_len: u16,
+    entry: &TransactionEntry,
+    indent: u16,
+    widths: &EntryWidths,
     entry_spacing: usize,
 ) {
-    push_spaces(buffer, first_entry_indent as usize);
+    push_spaces(buffer, indent as usize);
     buffer.extend_from_slice(&entry.name);
-    if !entry.value_first_part_before_decimals.is_empty()
-        || !entry.value_first_part_after_decimals.is_empty()
-    {
-        let n_spaces = entry_spacing + max_entry_name_len as usize
-            - entry.name_chars_count as usize
-            + max_entry_value_first_part_before_decimals_len as usize
-            - entry.value_first_part_before_decimals_chars_count as usize;
-        push_spaces(buffer, n_spaces);
-    }
-    buffer.extend_from_slice(&entry.value_first_part_before_decimals);
-    buffer.extend_from_slice(&entry.value_first_part_after_decimals);
 
-    if !entry.value_first_separator.is_empty() {
-        let n_spaces = entry_spacing + max_entry_value_first_part_after_decimals_len as usize
-            - entry.value_first_part_after_decimals_chars_count as usize;
-        push_spaces(buffer, n_spaces);
-    }
-    buffer.extend_from_slice(&entry.value_first_separator);
-    if !entry.value_second_part_before_decimals.is_empty()
-        || !entry.value_second_part_after_decimals.is_empty()
-    {
-        let value_first_separator_len = entry.value_first_separator.len();
-        let n_spaces = entry_spacing + max_entry_value_first_separator_len as usize
-            - value_first_separator_len
-            + max_entry_value_second_part_before_decimals_len as usize
-            - entry.value_second_part_before_decimals_chars_count as usize;
-        push_spaces(buffer, n_spaces);
-    }
-    buffer.extend_from_slice(&entry.value_second_part_before_decimals);
-    buffer.extend_from_slice(&entry.value_second_part_after_decimals);
+    for (k, amount) in entry.amounts.iter().enumerate() {
+        // the text before the amount, its width and the widest one
+        let (previous_chars_count, previous_width) = if k == 0 {
+            (entry.name_chars_count as usize, widths.name)
+        } else {
+            let separator = &entry.separators[k - 1];
+            if !separator.is_empty() {
+                // align the separator after the widest rest of the previous amount
+                let n_spaces = entry_spacing + widths.amounts[k - 1].1 as usize
+                    - entry.amounts_chars_counts[k - 1].1 as usize;
+                push_spaces(buffer, n_spaces);
+            }
+            buffer.extend_from_slice(separator);
+            (separator.len(), widths.separators[k - 1])
+        };
 
-    if !entry.value_second_separator.is_empty() {
-        let n_spaces = entry_spacing + max_entry_value_second_part_after_decimals_len as usize
-            - entry.value_second_part_after_decimals_chars_count as usize;
-        push_spaces(buffer, n_spaces);
+        if !amount.is_empty() {
+            // align the part before the decimals with the widest one
+            let n_spaces = entry_spacing + previous_width as usize - previous_chars_count
+                + widths.amounts[k].0 as usize
+                - entry.amounts_chars_counts[k].0 as usize;
+            push_spaces(buffer, n_spaces);
+        }
+        buffer.extend_from_slice(&amount.before_decimals);
+        buffer.extend_from_slice(&amount.after_decimals);
     }
-    buffer.extend_from_slice(&entry.value_second_separator);
-    if !entry.value_third_part_before_decimals.is_empty()
-        || !entry.value_third_part_after_decimals.is_empty()
-    {
-        let value_second_separator_len = entry.value_second_separator.len();
-        let n_spaces = entry_spacing + max_entry_value_second_separator_len as usize
-            - value_second_separator_len
-            + max_entry_value_third_part_before_decimals_len as usize
-            - entry.value_third_part_before_decimals_chars_count as usize;
-        push_spaces(buffer, n_spaces);
-    }
-    buffer.extend_from_slice(&entry.value_third_part_before_decimals);
-    buffer.extend_from_slice(&entry.value_third_part_after_decimals);
 }
 
 /// Append `n` spaces to the buffer
