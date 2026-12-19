@@ -304,10 +304,6 @@ fn gather_files_from_directory_and_subdirectories<'a>(
                 match maybe_entry {
                     Ok(entry) => {
                         let path = entry.path();
-                        // The entry type comes with the directory listing, so it
-                        // doesn't need extra system calls. Symbolic links and
-                        // unknown types are checked following the links, as
-                        // `Path::is_dir` and `Path::is_file` do.
                         let (is_dir, is_file, is_symlink) = match entry.file_type() {
                             Ok(file_type) if !file_type.is_symlink() => {
                                 (file_type.is_dir(), file_type.is_file(), false)

@@ -235,7 +235,84 @@ impl<'a> ParserTempData<'a> {
     }
 }
 
+/// Receives the nodes of a journal, in order, as soon as the parser
+/// completes each of them, so they can be stored or formatted while parsing.
+///
+/// The vectors of directives and transaction entries are lent to the sink,
+/// which can take them or only read them. The parser empties them after, to
+/// reuse them for the next group of directives or transaction.
+pub(crate) trait JournalSink<'a> {
+    fn empty_line(&mut self);
+    fn single_line_comment(&mut self, comment: IndentedComment<'a>);
+    fn multiline_comment(&mut self, content: ByteStr<'a>, ended: bool);
+    fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: u16);
+    fn transaction(
+        &mut self,
+        title: ByteStr<'a>,
+        title_comment: Option<InlineComment<'a>>,
+        entries: &mut Vec<TransactionNode<'a>>,
+        first_entry_indent: u16,
+        widths: EntryWidths,
+    );
+}
+
+/// Store the nodes in a journal file
+impl<'a> JournalSink<'a> for JournalFile<'a> {
+    #[inline]
+    fn empty_line(&mut self) {
+        self.push(JournalCstNode::EmptyLine);
+    }
+
+    #[inline]
+    fn single_line_comment(&mut self, comment: IndentedComment<'a>) {
+        self.push(JournalCstNode::SingleLineComment(comment));
+    }
+
+    #[inline]
+    fn multiline_comment(&mut self, content: ByteStr<'a>, ended: bool) {
+        self.push(JournalCstNode::MultilineComment { content, ended });
+    }
+
+    #[inline]
+    fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: u16) {
+        self.push(JournalCstNode::DirectivesGroup {
+            nodes: core::mem::take(nodes),
+            max_name_content_len,
+        });
+    }
+
+    #[inline]
+    fn transaction(
+        &mut self,
+        title: ByteStr<'a>,
+        title_comment: Option<InlineComment<'a>>,
+        entries: &mut Vec<TransactionNode<'a>>,
+        first_entry_indent: u16,
+        widths: EntryWidths,
+    ) {
+        self.push(JournalCstNode::Transaction {
+            title,
+            title_comment,
+            entries: core::mem::take(entries),
+            first_entry_indent,
+            widths,
+        });
+    }
+}
+
 pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::SyntaxError> {
+    // Start with a modest capacity; Vec grows as needed without huge upfront allocations.
+    let mut journal = Vec::with_capacity(16);
+    parse_into(bytes, &mut journal)?;
+    Ok(journal)
+}
+
+/// Parse a journal content, passing its nodes to the sink in order
+#[inline(always)]
+pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
+    bytes: &'a [u8],
+    sink: &mut S,
+) -> Result<(), errors::SyntaxError> {
     #[cfg(any(test, feature = "tracing"))]
     {
         // TODO: if not using here, the `bytes` argument is propagared to all children
@@ -250,8 +327,6 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
 
     let mut inside_multiline_comment = false;
     let mut data = ParserTempData::new();
-    // Start with a modest capacity; Vec grows as needed without huge upfront allocations.
-    let mut journal = Vec::with_capacity(16);
 
     let mut lineno = 1;
     let mut byteno = 0;
@@ -275,7 +350,7 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
 
         if line_end == byteno && !inside_multiline_comment {
             // empty line (inside multiline comments is part of their content)
-            process_empty_line(&mut journal, &mut data, bytes);
+            process_empty_line(sink, &mut data, bytes);
             byteno = line_end_including_newline;
             lineno += 1;
             continue;
@@ -297,7 +372,7 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
 
         if inside_multiline_comment {
             if line == b"end comment" {
-                save_multiline_comment(&mut data, &mut journal, bytes, true);
+                save_multiline_comment(&mut data, sink, bytes, true);
                 inside_multiline_comment = false;
             } else {
                 if data.multiline_comment_byte_start == 0 {
@@ -327,12 +402,12 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
 
             if all_whitespace {
                 // empty line (only spaces or tabs)
-                process_empty_line(&mut journal, &mut data, bytes);
+                process_empty_line(sink, &mut data, bytes);
             } else if data.transaction_title_byte_start == 0 && data.transaction_title_byte_end == 0
             {
                 // probably single line comment that starts with a space,
                 // but could be also a subdirective
-                parse_single_line_comment_or_subdirective(line, lineno, &mut data, &mut journal)?;
+                parse_single_line_comment_or_subdirective(line, lineno, &mut data, sink)?;
             } else {
                 // maybe inside transaction entry, but could be also a single
                 // line comment inside a transaction group
@@ -362,7 +437,7 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
                 && data.transaction_title_byte_start == 0
                 && data.transaction_title_byte_end == 0
             {
-                journal.push(JournalCstNode::SingleLineComment(comment));
+                sink.single_line_comment(comment);
             } else if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0
             {
                 data.transaction_entries
@@ -374,7 +449,7 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
         } else if let Some(name) = unsafe { maybe_start_with_directive(line) } {
             // a directive ends the current transaction
             if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
-                save_transaction(&mut data, &mut journal, bytes);
+                save_transaction(&mut data, sink, bytes);
             }
             parse_directive(name, line, &mut data);
         } else if line != b"comment" {
@@ -382,16 +457,16 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
 
             if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
                 // if we are in a current transaction, save it adding a newline
-                process_empty_line(&mut journal, &mut data, bytes);
+                process_empty_line(sink, &mut data, bytes);
             } else if !data.directives_group_nodes.is_empty() {
-                save_directives_group_nodes(&mut data, &mut journal);
+                save_directives_group_nodes(&mut data, sink);
             }
 
             data.transaction_title_byte_start = byteno;
             parse_transaction_title(line, &mut data);
         } else {
             // a multiline comment ends the current directives group or transaction
-            save_open_block(&mut data, &mut journal, bytes);
+            save_open_block(&mut data, sink, bytes);
             inside_multiline_comment = true;
         }
 
@@ -406,21 +481,21 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
             data.multiline_comment_byte_end = byteno;
         }
 
-        save_multiline_comment(&mut data, &mut journal, bytes, false);
+        save_multiline_comment(&mut data, sink, bytes, false);
     } else if !data.directives_group_nodes.is_empty() {
-        save_directives_group_nodes(&mut data, &mut journal);
+        save_directives_group_nodes(&mut data, sink);
     } else if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
-        save_transaction(&mut data, &mut journal, bytes);
+        save_transaction(&mut data, sink, bytes);
     }
 
-    Ok(journal)
+    Ok(())
 }
 
 #[cfg_attr(
     any(test, feature = "tracing"),
     tracing::instrument(
         level = "trace",
-        skip(journal, bytes),
+        skip(sink, bytes),
         fields(
             data = %{
                 let directives_count = data.directives_group_nodes.len();
@@ -435,26 +510,26 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
         )
     )
 )]
-fn process_empty_line<'a>(
-    journal: &mut Vec<JournalCstNode<'a>>,
+fn process_empty_line<'a, S: JournalSink<'a>>(
+    sink: &mut S,
     data: &mut ParserTempData<'a>,
     bytes: &'a [u8],
 ) {
-    save_open_block(data, journal, bytes);
-    journal.push(JournalCstNode::EmptyLine);
+    save_open_block(data, sink, bytes);
+    sink.empty_line();
 }
 
 /// Save the current directives group or transaction, if any
 #[inline]
-fn save_open_block<'a>(
+fn save_open_block<'a, S: JournalSink<'a>>(
     data: &mut ParserTempData<'a>,
-    journal: &mut Vec<JournalCstNode<'a>>,
+    sink: &mut S,
     bytes: &'a [u8],
 ) {
     if !data.directives_group_nodes.is_empty() {
-        save_directives_group_nodes(data, journal);
+        save_directives_group_nodes(data, sink);
     } else if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
-        save_transaction(data, journal, bytes);
+        save_transaction(data, sink, bytes);
     }
 }
 
@@ -592,7 +667,7 @@ fn parse_inline_comment<'a>(
     any(test, feature = "tracing"),
     tracing::instrument(
         level = "trace",
-        skip(journal),
+        skip(sink),
         fields(
             line = %format!("{:?}", crate::tracing::Utf8Slice(line)),
             data = %{
@@ -603,11 +678,11 @@ fn parse_inline_comment<'a>(
         )
     )
 )]
-fn parse_single_line_comment_or_subdirective<'a>(
+fn parse_single_line_comment_or_subdirective<'a, S: JournalSink<'a>>(
     line: &'a [u8],
     lineno: usize,
     data: &mut ParserTempData<'a>,
-    journal: &mut Vec<JournalCstNode<'a>>,
+    sink: &mut S,
 ) -> Result<(), SyntaxError> {
     let mut is_subdirective = false;
     let mut comment_prefix = None;
@@ -653,7 +728,7 @@ fn parse_single_line_comment_or_subdirective<'a>(
             indent: (content_start - 1) as u16,
         };
         if data.directives_group_nodes.is_empty() {
-            journal.push(JournalCstNode::SingleLineComment(comment));
+            sink.single_line_comment(comment);
         } else if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
             data.transaction_entries
                 .push(TransactionNode::SingleLineComment(comment));
@@ -673,7 +748,7 @@ fn parse_single_line_comment_or_subdirective<'a>(
     any(test, feature = "tracing"),
     tracing::instrument(
         level = "trace",
-        skip(bytes, journal),
+        skip(bytes, sink),
         fields(
             data = %{
                 let multiline_comment_byte_start = data.multiline_comment_byte_start;
@@ -686,15 +761,15 @@ fn parse_single_line_comment_or_subdirective<'a>(
         )
     )
 )]
-fn save_multiline_comment<'a>(
+fn save_multiline_comment<'a, S: JournalSink<'a>>(
     data: &mut ParserTempData<'a>,
-    journal: &mut Vec<JournalCstNode<'a>>,
+    sink: &mut S,
     bytes: &'a [u8],
     ended: bool,
 ) {
     let content =
         ByteStr::from(&bytes[data.multiline_comment_byte_start..data.multiline_comment_byte_end]);
-    journal.push(JournalCstNode::MultilineComment { content, ended });
+    sink.multiline_comment(content, ended);
     data.multiline_comment_byte_start = 0;
     data.multiline_comment_byte_end = 0;
 }
@@ -703,7 +778,7 @@ fn save_multiline_comment<'a>(
     any(test, feature = "tracing"),
     tracing::instrument(
         level = "trace",
-        skip(journal),
+        skip(sink),
         fields(
             data = %{
                 let directives_count = data.directives_group_nodes.len();
@@ -716,14 +791,15 @@ fn save_multiline_comment<'a>(
         )
     )
 )]
-fn save_directives_group_nodes<'a>(
+fn save_directives_group_nodes<'a, S: JournalSink<'a>>(
     data: &mut ParserTempData<'a>,
-    journal: &mut Vec<JournalCstNode<'a>>,
+    sink: &mut S,
 ) {
-    journal.push(JournalCstNode::DirectivesGroup {
-        nodes: core::mem::take(&mut data.directives_group_nodes),
-        max_name_content_len: data.directives_group_max_name_content_len,
-    });
+    sink.directives_group(
+        &mut data.directives_group_nodes,
+        data.directives_group_max_name_content_len,
+    );
+    data.directives_group_nodes.clear();
     data.directives_group_max_name_content_len = 0;
 }
 
@@ -929,7 +1005,7 @@ fn parse_transaction_title<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
     any(test, feature = "tracing"),
     tracing::instrument(
         level = "trace",
-        skip(bytes, journal),
+        skip(bytes, sink),
         fields(
             data = %{
                 let transaction_title_byte_start = data.transaction_title_byte_start;
@@ -944,20 +1020,21 @@ fn parse_transaction_title<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
         )
     )
 )]
-fn save_transaction<'a>(
+fn save_transaction<'a, S: JournalSink<'a>>(
     data: &mut ParserTempData<'a>,
-    journal: &mut Vec<JournalCstNode<'a>>,
+    sink: &mut S,
     bytes: &'a [u8],
 ) {
     let title =
         ByteStr::from(&bytes[data.transaction_title_byte_start..data.transaction_title_byte_end]);
-    journal.push(JournalCstNode::Transaction {
+    sink.transaction(
         title,
-        title_comment: data.transaction_title_comment.take(),
-        entries: core::mem::take(&mut data.transaction_entries),
-        first_entry_indent: data.first_entry_indent,
-        widths: core::mem::take(&mut data.entry_widths),
-    });
+        data.transaction_title_comment.take(),
+        &mut data.transaction_entries,
+        data.first_entry_indent,
+        core::mem::take(&mut data.entry_widths),
+    );
+    data.transaction_entries.clear();
     data.transaction_title_byte_start = 0;
     data.transaction_title_byte_end = 0;
     data.transaction_has_no_comment_entries = false;
