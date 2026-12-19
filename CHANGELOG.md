@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## [Unreleased]
+## Unreleased - [0.3.11]
 
 ### Bug fixes
 
@@ -299,7 +299,7 @@
 
 First beta release
 
-[Unreleased]: https://github.com/mondeja/hledger-fmt/compare/v0.3.10...master
+[0.3.11]: https://github.com/mondeja/hledger-fmt/compare/v0.3.10...master
 [0.3.10]: https://github.com/mondeja/hledger-fmt/compare/v0.3.9...v0.3.10
 [0.3.9]: https://github.com/mondeja/hledger-fmt/compare/v0.3.8...v0.3.9
 [0.3.8]: https://github.com/mondeja/hledger-fmt/compare/v0.3.7...v0.3.8
