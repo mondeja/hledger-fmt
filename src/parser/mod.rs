@@ -832,9 +832,6 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
         }
     }
 
-    // let coln = entry_value.chars().count()
-    //     + entry_name.chars().count()
-    //     + indent + 1;
     let entry_value = &line[entry_value_start..entry_value_end];
     data.entry_value_parser.reset();
     let p = data.entry_value_parser.parse(entry_value);
@@ -1556,7 +1553,6 @@ impl EntryValueParser {
     }
 
     pub(crate) fn parse<'a>(&mut self, value: &'a [u8]) -> EntryValueParserReturn<'a> {
-        //let chars = value.chars();
         let value_length = value.len();
 
         use EntryValueParserState::*;
@@ -1564,12 +1560,6 @@ impl EntryValueParser {
 
         let mut current_spaces_in_a_row = 0;
         let mut current_commodity_is_quoted = false;
-
-        /*
-        let mut first_part_value = String::with_capacity(value_length);
-        let mut second_part_value = String::with_capacity(value_length);
-        let mut third_part_value = String::with_capacity(value_length);
-        */
 
         let mut end = 0;
         while end < value_length {
