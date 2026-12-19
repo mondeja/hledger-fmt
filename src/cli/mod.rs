@@ -161,55 +161,78 @@ fn write_stdout(content: &[u8]) {
     }
 }
 
-/// Print a colored diff between original and formatted content
+/// Print a diff between original and formatted content, colored when
+/// STDERR supports it
 #[cfg(feature = "diff")]
 #[cold]
 #[inline(never)]
 fn print_diff(original: &[u8], formatted: &str) {
-    use similar::{ChangeTag, TextDiff};
-    use std::io::Write;
+    use std::io::BufWriter;
 
     let content_as_str = String::from_utf8_lossy(original);
-    let diff = TextDiff::from_lines(content_as_str.as_ref(), formatted);
+    let diff = similar::TextDiff::from_lines(content_as_str.as_ref(), formatted);
 
     // lock STDERR once and buffer the lines, instead of writing each one
     #[cfg(feature = "color")]
-    let stderr = anstream::stderr().lock();
+    let result = {
+        let stderr = anstream::stderr();
+        if stderr.current_choice() == anstream::ColorChoice::Never {
+            // write the lines without colors, instead of letting the stream
+            // remove them byte by byte, which also removes the control
+            // characters of the content
+            write_diff(&diff, BufWriter::new(std::io::stderr().lock()))
+        } else {
+            write_colored_diff(&diff, BufWriter::new(stderr.lock()))
+        }
+    };
     #[cfg(not(feature = "color"))]
-    let stderr = std::io::stderr().lock();
-    let mut out = std::io::BufWriter::new(stderr);
+    let result = write_diff(&diff, BufWriter::new(std::io::stderr().lock()));
 
-    #[cfg(feature = "color")]
-    let (bright_red, bright_green, dimmed) = (
-        anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::BrightRed.into())),
-        anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::BrightGreen.into())),
-        anstyle::Style::new().dimmed(),
-    );
-
-    let result = diff
-        .iter_all_changes()
-        .try_for_each(|change| {
-            #[cfg(not(feature = "color"))]
-            match change.tag() {
-                ChangeTag::Delete => write!(out, "- {change}"),
-                ChangeTag::Insert => write!(out, "+ {change}"),
-                ChangeTag::Equal => write!(out, "  {change}"),
-            }
-
-            #[cfg(feature = "color")]
-            match change.tag() {
-                ChangeTag::Delete => write!(out, "{bright_red}- {change}{bright_red:#}"),
-                ChangeTag::Insert => write!(out, "{bright_green}+ {change}{bright_green:#}"),
-                ChangeTag::Equal => write!(out, "{dimmed}  {change}{dimmed:#}"),
-            }
-        })
-        .and_then(|()| out.flush());
     if let Err(e) = result {
         // same behaviour as `anstream::eprint!`
         if e.kind() != std::io::ErrorKind::BrokenPipe {
             panic!("failed printing to stderr: {e}");
         }
     }
+}
+
+/// Write the lines of a diff, each one after the sign of its change
+#[cfg(feature = "diff")]
+fn write_diff(
+    diff: &similar::TextDiff<'_, '_, str>,
+    mut out: impl std::io::Write,
+) -> std::io::Result<()> {
+    for change in diff.iter_all_changes() {
+        let sign = match change.tag() {
+            similar::ChangeTag::Delete => '-',
+            similar::ChangeTag::Insert => '+',
+            similar::ChangeTag::Equal => ' ',
+        };
+        write!(out, "{sign} {change}")?;
+    }
+    out.flush()
+}
+
+/// Write the lines of a diff, each one after the sign of its change and
+/// colored by it
+#[cfg(all(feature = "diff", feature = "color"))]
+fn write_colored_diff(
+    diff: &similar::TextDiff<'_, '_, str>,
+    mut out: impl std::io::Write,
+) -> std::io::Result<()> {
+    let bright_red = anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::BrightRed.into()));
+    let bright_green = anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::BrightGreen.into()));
+    let dimmed = anstyle::Style::new().dimmed();
+
+    for change in diff.iter_all_changes() {
+        let (sign, style) = match change.tag() {
+            similar::ChangeTag::Delete => ('-', bright_red),
+            similar::ChangeTag::Insert => ('+', bright_green),
+            similar::ChangeTag::Equal => (' ', dimmed),
+        };
+        write!(out, "{style}{sign} {change}{style:#}")?;
+    }
+    out.flush()
 }
 
 /// Gather input files from arguments or stdin

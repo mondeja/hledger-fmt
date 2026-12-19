@@ -25,6 +25,10 @@
   code and description by one space and removing the spaces at their end. The
   spaces inside descriptions and the titles that don't start with a date, like
   the ones of periodic transactions, are kept.
+- Print diffs without colors, when STDERR doesn't support them, about twice as
+  fast, writing their lines without colors instead of removing them after. The
+  control characters of the journals are kept in these diffs, as in the ones
+  with colors.
 - The `bench` feature exposes `parse_journal_bytes` to benchmark the parser,
   instead of `parse_content` and `format_parsed_journal`.
 
