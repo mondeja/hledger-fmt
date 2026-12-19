@@ -784,7 +784,8 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
         // properly setted so we need to set it here
         data.first_entry_indent = indent as u16;
     }
-    data.max_entry_name_len = data.max_entry_name_len.max(entry_name.chars_count() as u16);
+    let name_chars_count = entry_name.chars_count() as u16;
+    data.max_entry_name_len = data.max_entry_name_len.max(name_chars_count);
 
     let mut inside_entry_value = false;
     let mut comment = None;
@@ -833,37 +834,7 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
     let entry_value = &line[entry_value_start..entry_value_end];
     let p = parse_entry_value(entry_value);
 
-    data.max_entry_value_first_part_before_decimals_len = data
-        .max_entry_value_first_part_before_decimals_len
-        .max(p.first_part_before_decimals.chars_count() as u16);
-    data.max_entry_value_first_part_after_decimals_len = data
-        .max_entry_value_first_part_after_decimals_len
-        .max(p.first_part_after_decimals.chars_count() as u16);
-
-    data.max_entry_value_first_separator_len = data
-        .max_entry_value_first_separator_len
-        .max(p.first_separator.len() as u16);
-
-    data.max_entry_value_second_part_before_decimals_len = data
-        .max_entry_value_second_part_before_decimals_len
-        .max(p.second_part_before_decimals.chars_count() as u16);
-    data.max_entry_value_second_part_after_decimals_len = data
-        .max_entry_value_second_part_after_decimals_len
-        .max(p.second_part_after_decimals.chars_count() as u16);
-
-    data.max_entry_value_second_separator_len = data
-        .max_entry_value_second_separator_len
-        .max(p.second_separator.len() as u16);
-
-    data.max_entry_value_third_part_before_decimals_len = data
-        .max_entry_value_third_part_before_decimals_len
-        .max(p.third_part_before_decimals.chars_count() as u16);
-    data.max_entry_value_third_part_after_decimals_len = data
-        .max_entry_value_third_part_after_decimals_len
-        .max(p.third_part_after_decimals.chars_count() as u16);
-
-    // Cache the character counts we just computed
-    let name_chars_count = entry_name.chars_count() as u16;
+    // count the characters of each part once, to align them and cache them
     let value_first_part_before_decimals_chars_count =
         p.first_part_before_decimals.chars_count() as u16;
     let value_first_part_after_decimals_chars_count =
@@ -876,6 +847,31 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
         p.third_part_before_decimals.chars_count() as u16;
     let value_third_part_after_decimals_chars_count =
         p.third_part_after_decimals.chars_count() as u16;
+
+    data.max_entry_value_first_part_before_decimals_len = data
+        .max_entry_value_first_part_before_decimals_len
+        .max(value_first_part_before_decimals_chars_count);
+    data.max_entry_value_first_part_after_decimals_len = data
+        .max_entry_value_first_part_after_decimals_len
+        .max(value_first_part_after_decimals_chars_count);
+    data.max_entry_value_first_separator_len = data
+        .max_entry_value_first_separator_len
+        .max(p.first_separator.len() as u16);
+    data.max_entry_value_second_part_before_decimals_len = data
+        .max_entry_value_second_part_before_decimals_len
+        .max(value_second_part_before_decimals_chars_count);
+    data.max_entry_value_second_part_after_decimals_len = data
+        .max_entry_value_second_part_after_decimals_len
+        .max(value_second_part_after_decimals_chars_count);
+    data.max_entry_value_second_separator_len = data
+        .max_entry_value_second_separator_len
+        .max(p.second_separator.len() as u16);
+    data.max_entry_value_third_part_before_decimals_len = data
+        .max_entry_value_third_part_before_decimals_len
+        .max(value_third_part_before_decimals_chars_count);
+    data.max_entry_value_third_part_after_decimals_len = data
+        .max_entry_value_third_part_after_decimals_len
+        .max(value_third_part_after_decimals_chars_count);
 
     data.transaction_has_no_comment_entries = true;
     data.transaction_entries
