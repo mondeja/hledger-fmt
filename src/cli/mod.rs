@@ -304,7 +304,17 @@ fn gather_files_from_directory_and_subdirectories<'a>(
                 match maybe_entry {
                     Ok(entry) => {
                         let path = entry.path();
-                        if path.is_dir() {
+                        // The entry type comes with the directory listing, so it
+                        // doesn't need extra system calls. Symbolic links and
+                        // unknown types are checked following the links, as
+                        // `Path::is_dir` and `Path::is_file` do.
+                        let (is_dir, is_file, is_symlink) = match entry.file_type() {
+                            Ok(file_type) if !file_type.is_symlink() => {
+                                (file_type.is_dir(), file_type.is_file(), false)
+                            }
+                            _ => (path.is_dir(), path.is_file(), path.is_symlink()),
+                        };
+                        if is_dir {
                             if gather_files_from_directory_and_subdirectories(
                                 &FilePathOrStdin::from(path),
                                 files,
@@ -313,7 +323,7 @@ fn gather_files_from_directory_and_subdirectories<'a>(
                             {
                                 error = true;
                             }
-                        } else if path.is_file() {
+                        } else if is_file {
                             let ext = path.extension();
                             if let Some(ext) = ext {
                                 if [journal, hledger, j].contains(&ext) {
@@ -326,7 +336,7 @@ fn gather_files_from_directory_and_subdirectories<'a>(
                                     }
                                 }
                             }
-                        } else if path.is_symlink() {
+                        } else if is_symlink {
                             eprintln!(
                                 "Path {path:?} is a symlink. Symbolic links are not supported."
                             );
