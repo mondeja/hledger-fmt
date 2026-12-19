@@ -1,4 +1,7 @@
-use crate::{formatter::format_content, parser::parse_content};
+use crate::{
+    formatter::{format_bytes, format_content, FormatJournalOptions},
+    parser::parse_content,
+};
 use similar::{ChangeTag, TextDiff};
 
 /// Add a newline to the end of the string if it doesn't have one.
@@ -15,6 +18,12 @@ fn with_ending_newline(s: &str) -> String {
 fn assert_raw_format(content: &str, expected: &str) {
     let parsed = parse_content(content.as_bytes()).unwrap();
     let buffer = format_content(&parsed);
+    // formatting while parsing gives the same result as formatting the tree
+    let streamed = format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
+    assert!(
+        streamed == buffer,
+        "formatting while parsing differs from formatting the tree"
+    );
     let formatted = String::from_utf8_lossy(&buffer).to_string();
     assert_eq!(formatted, expected, "{}", {
         let expected_as_string = expected.to_string();
@@ -961,6 +970,11 @@ fn corpus_formatting_invariants() {
         let first = format_content(&parse_content(content.as_bytes()).unwrap());
         let second = format_content(&parse_content(&first).unwrap());
         assert!(first == second, "formatting {file_name} is not idempotent");
+        let streamed = format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
+        assert!(
+            streamed == first,
+            "formatting {file_name} while parsing differs from formatting the tree"
+        );
 
         // only whitespace changes
         assert!(

@@ -74,23 +74,22 @@ pub fn run(cmd: clap::Command) -> i32 {
             }
         }
 
-        let parsed_or_err = crate::parser::parse_content(&content);
-        if let Err(e) = parsed_or_err {
-            if !something_printed {
-                something_printed = true;
-            } else {
-                eprintln!();
+        let buffer = match crate::format_journal_bytes(&content) {
+            Ok(buffer) => buffer,
+            Err(e) => {
+                if !something_printed {
+                    something_printed = true;
+                } else {
+                    eprintln!();
+                }
+                eprintln!(
+                    "{}",
+                    crate::parser::errors::build_error_context(&e, &content, &file)
+                );
+                exitcode = 1;
+                continue;
             }
-            eprintln!(
-                "{}",
-                crate::parser::errors::build_error_context(&e, &content, &file)
-            );
-            exitcode = 1;
-            continue;
-        }
-        let parsed = parsed_or_err.unwrap();
-        let format_opts = crate::FormatJournalOptions::new().with_estimated_length(content.len());
-        let buffer = crate::formatter::format_content_with_options(&parsed, &format_opts);
+        };
         if buffer == content {
             #[cfg(feature = "diff")]
             {

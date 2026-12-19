@@ -2,10 +2,13 @@
 mod tests;
 use crate::Vec;
 
+use crate::byte_str::ByteStr;
 use crate::parser::{
-    Directive, DirectiveNode, EntryWidths, IndentedComment, JournalCstNode, JournalFile,
-    TransactionEntry, TransactionNode,
+    errors::SyntaxError, Directive, DirectiveNode, EntryWidths, IndentedComment, InlineComment,
+    JournalSink, TransactionEntry, TransactionNode,
 };
+#[cfg(any(test, feature = "bench"))]
+use crate::parser::{JournalCstNode, JournalFile};
 
 pub struct FormatJournalOptions {
     estimated_length: usize,
@@ -69,6 +72,7 @@ fn format_content(nodes: &JournalFile) -> Vec<u8> {
     format_content_with_options(nodes, &FormatJournalOptions::default())
 }
 
+#[cfg(any(test, feature = "bench"))]
 pub(crate) fn format_content_with_options(
     nodes: &JournalFile,
     opts: &FormatJournalOptions,
@@ -78,6 +82,70 @@ pub(crate) fn format_content_with_options(
     buffer
 }
 
+/// Format the content of a journal while parsing it, block by block,
+/// without building its full tree
+pub(crate) fn format_bytes(
+    content: &[u8],
+    opts: &FormatJournalOptions,
+) -> Result<Vec<u8>, SyntaxError> {
+    let mut buffer = Vec::with_capacity(opts.estimated_length);
+    let mut sink = FormatterSink {
+        buffer: &mut buffer,
+        entry_spacing: opts.entry_spacing,
+    };
+    crate::parser::parse_into(content, &mut sink)?;
+    Ok(buffer)
+}
+
+/// Formats the nodes of a journal into a buffer as the parser completes them
+struct FormatterSink<'b> {
+    buffer: &'b mut Vec<u8>,
+    entry_spacing: usize,
+}
+
+impl<'a> JournalSink<'a> for FormatterSink<'_> {
+    #[inline]
+    fn empty_line(&mut self) {
+        self.buffer.push(b'\n');
+    }
+
+    #[inline]
+    fn single_line_comment(&mut self, comment: IndentedComment<'a>) {
+        format_single_line_comment(self.buffer, &comment);
+    }
+
+    #[inline]
+    fn multiline_comment(&mut self, content: ByteStr<'a>, ended: bool) {
+        format_multiline_comment(self.buffer, &content, ended);
+    }
+
+    #[inline]
+    fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: u16) {
+        format_directives_group(self.buffer, nodes, max_name_content_len);
+    }
+
+    #[inline]
+    fn transaction(
+        &mut self,
+        title: ByteStr<'a>,
+        title_comment: Option<InlineComment<'a>>,
+        entries: &mut Vec<TransactionNode<'a>>,
+        first_entry_indent: u16,
+        widths: EntryWidths,
+    ) {
+        format_transaction(
+            self.buffer,
+            &title,
+            title_comment.as_ref(),
+            entries,
+            first_entry_indent,
+            &widths,
+            self.entry_spacing,
+        );
+    }
+}
+
+#[cfg(any(test, feature = "bench"))]
 fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize) {
     #[cfg(any(test, feature = "tracing"))]
     {
@@ -88,79 +156,20 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
 
     for node in nodes {
         match node {
-            JournalCstNode::SingleLineComment(IndentedComment {
-                content,
-                prefix,
-                indent,
-                ..
-            }) => {
-                push_spaces(buffer, *indent as usize);
-                buffer.push(*prefix as u8);
-                buffer.extend_from_slice(content);
-                buffer.push(b'\n');
+            JournalCstNode::SingleLineComment(comment) => {
+                format_single_line_comment(buffer, comment);
             }
             JournalCstNode::EmptyLine => {
                 buffer.push(b'\n');
             }
             JournalCstNode::MultilineComment { content, ended } => {
-                buffer.extend_from_slice(b"comment\n");
-                buffer.extend_from_slice(content);
-                if !content.is_empty() && !content.ends_with(b"\n") {
-                    // not ended comment at the end of content without newline
-                    buffer.push(b'\n');
-                }
-                if *ended {
-                    buffer.extend_from_slice(b"end comment\n");
-                }
+                format_multiline_comment(buffer, content, *ended);
             }
             JournalCstNode::DirectivesGroup {
                 nodes,
                 max_name_content_len,
-                ..
             } => {
-                for node in nodes {
-                    match node {
-                        DirectiveNode::Directive(Directive {
-                            name,
-                            content,
-                            comment,
-                            name_chars_count,
-                            content_chars_count,
-                            ..
-                        }) => {
-                            buffer.extend_from_slice(name);
-                            buffer.push(b' ');
-                            buffer.extend_from_slice(content);
-
-                            if let Some(comment) = comment {
-                                push_spaces(
-                                    buffer,
-                                    2 + *max_name_content_len as usize
-                                        - *name_chars_count as usize
-                                        - *content_chars_count as usize,
-                                );
-                                buffer.push(comment.prefix as u8);
-                                buffer.extend_from_slice(&comment.content);
-                            }
-                            buffer.push(b'\n');
-                        }
-                        DirectiveNode::Subdirective(content) => {
-                            push_spaces(buffer, 2);
-                            buffer.extend_from_slice(content);
-                            buffer.push(b'\n');
-                        }
-                        DirectiveNode::SingleLineComment(IndentedComment {
-                            content,
-                            prefix,
-                            ..
-                        }) => {
-                            push_spaces(buffer, *max_name_content_len as usize + 3);
-                            buffer.push(*prefix as u8);
-                            buffer.extend_from_slice(content);
-                            buffer.push(b'\n');
-                        }
-                    }
-                }
+                format_directives_group(buffer, nodes, *max_name_content_len);
             }
             JournalCstNode::Transaction {
                 title,
@@ -169,62 +178,15 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
                 first_entry_indent,
                 widths,
             } => {
-                buffer.extend_from_slice(title);
-                if let Some(comment) = title_comment {
-                    push_spaces(buffer, 2);
-                    buffer.push(comment.prefix as u8);
-                    buffer.extend_from_slice(&comment.content);
-                }
-                buffer.push(b'\n');
-
-                // Cache title_chars_count outside the loop since title doesn't change
-                let title_chars_count = title.chars_count();
-
-                for entry in entries {
-                    match entry {
-                        TransactionNode::TransactionEntry(e) => {
-                            let line_start = buffer.len();
-                            extend_entry(buffer, e, *first_entry_indent, widths, entry_spacing);
-
-                            if let Some(ref comment) = e.comment {
-                                // align the comment after the widest rest of the last amount
-                                let last = if !e.separators[1].is_empty() {
-                                    2
-                                } else if !e.separators[0].is_empty() {
-                                    1
-                                } else {
-                                    0
-                                };
-                                let comment_separation = entry_spacing
-                                    + widths.amounts[last].1 as usize
-                                    - e.amounts_chars_counts[last].1 as usize;
-
-                                let entry_line_chars_count =
-                                    crate::byte_str::utf8_chars_count(&buffer[line_start..]);
-                                let n_spaces = if title_chars_count + 2 > entry_line_chars_count + 2
-                                {
-                                    title_chars_count + 2 - entry_line_chars_count
-                                } else {
-                                    comment_separation
-                                };
-                                push_spaces(buffer, n_spaces);
-                                buffer.push(comment.prefix as u8);
-                                buffer.extend_from_slice(&comment.content);
-                            }
-                            buffer.push(b'\n');
-                        }
-                        TransactionNode::SingleLineComment(IndentedComment {
-                            content,
-                            prefix,
-                            ..
-                        }) => {
-                            push_spaces(buffer, *first_entry_indent as usize);
-                            buffer.push(*prefix as u8);
-                            buffer.extend_from_slice(content);
-                            buffer.push(b'\n');
-                        }
-                    }
-                }
+                format_transaction(
+                    buffer,
+                    title,
+                    title_comment.as_ref(),
+                    entries,
+                    *first_entry_indent,
+                    widths,
+                    entry_spacing,
+                );
             }
         }
     }
@@ -235,6 +197,139 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
         let _enter = span.enter();
 
         tracing::trace!("buffer=\"{}\"", String::from_utf8_lossy(buffer));
+    }
+}
+
+#[inline]
+fn format_single_line_comment(buffer: &mut Vec<u8>, comment: &IndentedComment) {
+    push_spaces(buffer, comment.indent as usize);
+    buffer.push(comment.prefix as u8);
+    buffer.extend_from_slice(&comment.content);
+    buffer.push(b'\n');
+}
+
+#[inline]
+fn format_multiline_comment(buffer: &mut Vec<u8>, content: &[u8], ended: bool) {
+    buffer.extend_from_slice(b"comment\n");
+    buffer.extend_from_slice(content);
+    if !content.is_empty() && !content.ends_with(b"\n") {
+        // not ended comment at the end of content without newline
+        buffer.push(b'\n');
+    }
+    if ended {
+        buffer.extend_from_slice(b"end comment\n");
+    }
+}
+
+#[inline]
+fn format_directives_group(
+    buffer: &mut Vec<u8>,
+    nodes: &[DirectiveNode],
+    max_name_content_len: u16,
+) {
+    for node in nodes {
+        match node {
+            DirectiveNode::Directive(Directive {
+                name,
+                content,
+                comment,
+                name_chars_count,
+                content_chars_count,
+            }) => {
+                buffer.extend_from_slice(name);
+                buffer.push(b' ');
+                buffer.extend_from_slice(content);
+
+                if let Some(comment) = comment {
+                    push_spaces(
+                        buffer,
+                        2 + max_name_content_len as usize
+                            - *name_chars_count as usize
+                            - *content_chars_count as usize,
+                    );
+                    buffer.push(comment.prefix as u8);
+                    buffer.extend_from_slice(&comment.content);
+                }
+                buffer.push(b'\n');
+            }
+            DirectiveNode::Subdirective(content) => {
+                push_spaces(buffer, 2);
+                buffer.extend_from_slice(content);
+                buffer.push(b'\n');
+            }
+            DirectiveNode::SingleLineComment(IndentedComment {
+                content, prefix, ..
+            }) => {
+                push_spaces(buffer, max_name_content_len as usize + 3);
+                buffer.push(*prefix as u8);
+                buffer.extend_from_slice(content);
+                buffer.push(b'\n');
+            }
+        }
+    }
+}
+
+#[inline]
+fn format_transaction(
+    buffer: &mut Vec<u8>,
+    title: &ByteStr,
+    title_comment: Option<&InlineComment>,
+    entries: &[TransactionNode],
+    first_entry_indent: u16,
+    widths: &EntryWidths,
+    entry_spacing: usize,
+) {
+    buffer.extend_from_slice(title);
+    if let Some(comment) = title_comment {
+        push_spaces(buffer, 2);
+        buffer.push(comment.prefix as u8);
+        buffer.extend_from_slice(&comment.content);
+    }
+    buffer.push(b'\n');
+
+    // Cache title_chars_count outside the loop since title doesn't change
+    let title_chars_count = title.chars_count();
+
+    for entry in entries {
+        match entry {
+            TransactionNode::TransactionEntry(e) => {
+                let line_start = buffer.len();
+                extend_entry(buffer, e, first_entry_indent, widths, entry_spacing);
+
+                if let Some(ref comment) = e.comment {
+                    // align the comment after the widest rest of the last amount
+                    let last = if !e.separators[1].is_empty() {
+                        2
+                    } else if !e.separators[0].is_empty() {
+                        1
+                    } else {
+                        0
+                    };
+                    let comment_separation = entry_spacing + widths.amounts[last].1 as usize
+                        - e.amounts_chars_counts[last].1 as usize;
+
+                    let entry_line_chars_count =
+                        crate::byte_str::utf8_chars_count(&buffer[line_start..]);
+                    let n_spaces = if title_chars_count + 2 > entry_line_chars_count + 2 {
+                        title_chars_count + 2 - entry_line_chars_count
+                    } else {
+                        comment_separation
+                    };
+                    push_spaces(buffer, n_spaces);
+                    buffer.push(comment.prefix as u8);
+                    buffer.extend_from_slice(&comment.content);
+                }
+                buffer.push(b'\n');
+            }
+            TransactionNode::SingleLineComment(IndentedComment {
+                content, prefix, ..
+            }) => {
+                push_spaces(buffer, first_entry_indent as usize);
+                buffer.push(*prefix as u8);
+                buffer.extend_from_slice(content);
+                buffer.push(b'\n');
+            }
+        }
     }
 }
 

@@ -42,9 +42,8 @@ pub fn format_journal_with_options(
     content: &str,
     options: formatter::FormatJournalOptions,
 ) -> Result<String, SyntaxError> {
-    let parsed: Vec<parser::JournalCstNode<'_>> = parser::parse_content(content.as_bytes())?;
     let merged_options = options.with_estimated_length(content.len());
-    let formatted_bytes = formatter::format_content_with_options(&parsed, &merged_options);
+    let formatted_bytes = formatter::format_bytes(content.as_bytes(), &merged_options)?;
     Ok(formatted_bytes_into_string(formatted_bytes))
 }
 
@@ -70,9 +69,8 @@ fn formatted_bytes_into_string(formatted: Vec<u8>) -> String {
 /// Format an hledger journal file content as bytes.
 #[inline]
 pub fn format_journal_bytes(content: &[u8]) -> Result<Vec<u8>, SyntaxError> {
-    let parsed = parser::parse_content(content)?;
     let opts = formatter::FormatJournalOptions::new().with_estimated_length(content.len());
-    Ok(formatter::format_content_with_options(&parsed, &opts))
+    formatter::format_bytes(content, &opts)
 }
 
 /// Format an hledger journal file content as bytes with specified options.
@@ -81,10 +79,8 @@ pub fn format_journal_bytes_with_options(
     content: &[u8],
     options: formatter::FormatJournalOptions,
 ) -> Result<Vec<u8>, SyntaxError> {
-    let parsed = parser::parse_content(content)?;
     let merged_options = options.with_estimated_length(content.len());
-    let formatted = formatter::format_content_with_options(&parsed, &merged_options);
-    Ok(formatted)
+    formatter::format_bytes(content, &merged_options)
 }
 
 #[cfg(feature = "bench")]
