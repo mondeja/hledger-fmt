@@ -243,22 +243,18 @@ pub enum TransactionNode<'a> {
 #[derive(Default)]
 /// Temporary data used by the parser
 struct ParserTempData<'a> {
-    /// Location of the content of the current multiline comment
-    multiline_comment_byte_start: usize,
-    multiline_comment_byte_end: usize,
     /// Directives group nodes
     directives_group_nodes: Vec<DirectiveNode<'a>>,
     /// Maximum length of the directive names + contents (u16 max: 65,535 - more than sufficient)
     directives_group_max_name_content_len: u16,
-    /// Transaction title
-    transaction_title_byte_start: usize,
-    transaction_title_byte_end: usize,
+    /// Title of the current transaction, none outside transactions
+    transaction_title: Option<&'a [u8]>,
     /// Transaction title comment
     transaction_title_comment: Option<InlineComment<'a>>,
     /// Transaction entries
     transaction_entries: Vec<TransactionNode<'a>>,
-    /// If the current transaction has entries (ignoring comments)
-    transaction_has_no_comment_entries: bool,
+    /// If the current transaction has entries, not counting comments
+    transaction_has_entries: bool,
     /// Indent of the first transaction entry (u16 max: 65,535 - more than sufficient)
     first_entry_indent: u16,
     /// Maximum widths of the parts of the entries, to align them
@@ -406,7 +402,8 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
         .entered();
     }
 
-    let mut inside_multiline_comment = false;
+    // start of the content of the current multiline comment, none outside them
+    let mut multiline_comment_start: Option<usize> = None;
     let mut data = ParserTempData::new();
 
     let mut lineno = 1;
@@ -429,9 +426,9 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
             line_end -= 1;
         }
 
-        if line_end == byteno && !inside_multiline_comment {
+        if line_end == byteno && multiline_comment_start.is_none() {
             // empty line (inside multiline comments is part of their content)
-            process_empty_line(sink, &mut data, bytes);
+            process_empty_line(sink, &mut data);
             byteno = line_end_including_newline;
             lineno += 1;
             continue;
@@ -446,20 +443,16 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
                 "parse_into(line)",
                 line = format!("{}", crate::tracing::Utf8Slice(line)),
                 lineno,
-                inside_multiline_comment,
+                inside_multiline_comment = multiline_comment_start.is_some(),
             )
             .entered();
         }
 
-        if inside_multiline_comment {
+        if let Some(start) = multiline_comment_start {
+            // the content goes until the line that ends the comment
             if line == b"end comment" {
-                save_multiline_comment(&mut data, sink, bytes, true);
-                inside_multiline_comment = false;
-            } else {
-                if data.multiline_comment_byte_start == 0 {
-                    data.multiline_comment_byte_start = byteno;
-                }
-                data.multiline_comment_byte_end = line_end_including_newline;
+                sink.multiline_comment(ByteStr::from(&bytes[start..byteno]), true);
+                multiline_comment_start = None;
             }
 
             byteno = line_end_including_newline;
@@ -483,9 +476,8 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
 
             if all_whitespace {
                 // empty line (only spaces or tabs)
-                process_empty_line(sink, &mut data, bytes);
-            } else if data.transaction_title_byte_start == 0 && data.transaction_title_byte_end == 0
-            {
+                process_empty_line(sink, &mut data);
+            } else if data.transaction_title.is_none() {
                 // probably single line comment that starts with a space,
                 // but could be also a subdirective
                 parse_single_line_comment_or_subdirective(line, lineno, &mut data, sink)?;
@@ -514,13 +506,9 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
                 indent: 0,
             };
 
-            if data.directives_group_nodes.is_empty()
-                && data.transaction_title_byte_start == 0
-                && data.transaction_title_byte_end == 0
-            {
+            if data.directives_group_nodes.is_empty() && data.transaction_title.is_none() {
                 sink.single_line_comment(comment);
-            } else if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0
-            {
+            } else if data.transaction_title.is_some() {
                 data.transaction_entries
                     .push(TransactionNode::SingleLineComment(comment));
             } else {
@@ -529,26 +517,24 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
             }
         } else if let Some(name) = unsafe { maybe_start_with_directive(line) } {
             // a directive ends the current transaction
-            if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
-                save_transaction(&mut data, sink, bytes);
-            }
+            save_transaction(&mut data, sink);
             parse_directive(name, line, &mut data);
         } else if line != b"comment" {
             // starts transaction
 
-            if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
+            if data.transaction_title.is_some() {
                 // if we are in a current transaction, save it adding a newline
-                process_empty_line(sink, &mut data, bytes);
+                process_empty_line(sink, &mut data);
             } else if !data.directives_group_nodes.is_empty() {
                 save_directives_group_nodes(&mut data, sink);
             }
 
-            data.transaction_title_byte_start = byteno;
             parse_transaction_title(line, &mut data);
         } else {
-            // a multiline comment ends the current directives group or transaction
-            save_open_block(&mut data, sink, bytes);
-            inside_multiline_comment = true;
+            // a multiline comment ends the current directives group or
+            // transaction, and its content starts in the next line
+            save_open_block(&mut data, sink);
+            multiline_comment_start = Some(line_end_including_newline);
         }
 
         byteno = line_end_including_newline;
@@ -557,16 +543,10 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
 
     // Hledger treats not ended multiline comments at the end of the file as
     // multiline comments, so `end comment` is optional there
-    if inside_multiline_comment {
-        if data.multiline_comment_byte_start != 0 && data.multiline_comment_byte_end == 0 {
-            data.multiline_comment_byte_end = byteno;
-        }
-
-        save_multiline_comment(&mut data, sink, bytes, false);
-    } else if !data.directives_group_nodes.is_empty() {
-        save_directives_group_nodes(&mut data, sink);
-    } else if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
-        save_transaction(&mut data, sink, bytes);
+    if let Some(start) = multiline_comment_start {
+        sink.multiline_comment(ByteStr::from(&bytes[start..]), false);
+    } else {
+        save_open_block(&mut data, sink);
     }
 
     Ok(())
@@ -576,41 +556,31 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
     any(test, feature = "tracing"),
     tracing::instrument(
         level = "trace",
-        skip(sink, bytes),
+        skip(sink),
         fields(
             data = %{
                 let directives_count = data.directives_group_nodes.len();
-                let transaction_title_byte_start = data.transaction_title_byte_start;
-                let transaction_title_byte_end = data.transaction_title_byte_end;
+                let inside_transaction = data.transaction_title.is_some();
                 format!(
                     "[directives={directives_count} \
-                    transaction_title_byte_start={transaction_title_byte_start}, \
-                    transaction_title_byte_end={transaction_title_byte_end}]"
+                    inside_transaction={inside_transaction}]"
                 )
             }
         )
     )
 )]
-fn process_empty_line<'a, S: JournalSink<'a>>(
-    sink: &mut S,
-    data: &mut ParserTempData<'a>,
-    bytes: &'a [u8],
-) {
-    save_open_block(data, sink, bytes);
+fn process_empty_line<'a, S: JournalSink<'a>>(sink: &mut S, data: &mut ParserTempData<'a>) {
+    save_open_block(data, sink);
     sink.empty_line();
 }
 
 /// Save the current directives group or transaction, if any
 #[inline]
-fn save_open_block<'a, S: JournalSink<'a>>(
-    data: &mut ParserTempData<'a>,
-    sink: &mut S,
-    bytes: &'a [u8],
-) {
+fn save_open_block<'a, S: JournalSink<'a>>(data: &mut ParserTempData<'a>, sink: &mut S) {
     if !data.directives_group_nodes.is_empty() {
         save_directives_group_nodes(data, sink);
-    } else if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
-        save_transaction(data, sink, bytes);
+    } else {
+        save_transaction(data, sink);
     }
 }
 
@@ -810,7 +780,7 @@ fn parse_single_line_comment_or_subdirective<'a, S: JournalSink<'a>>(
         };
         if data.directives_group_nodes.is_empty() {
             sink.single_line_comment(comment);
-        } else if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
+        } else if data.transaction_title.is_some() {
             data.transaction_entries
                 .push(TransactionNode::SingleLineComment(comment));
         } else {
@@ -823,36 +793,6 @@ fn parse_single_line_comment_or_subdirective<'a, S: JournalSink<'a>>(
     }
 
     Ok(())
-}
-
-#[cfg_attr(
-    any(test, feature = "tracing"),
-    tracing::instrument(
-        level = "trace",
-        skip(bytes, sink),
-        fields(
-            data = %{
-                let multiline_comment_byte_start = data.multiline_comment_byte_start;
-                let multiline_comment_byte_end = data.multiline_comment_byte_end;
-                format!(
-                    "[multiline_comment_byte_start={multiline_comment_byte_start} \
-                      multiline_comment_byte_end={multiline_comment_byte_end}]"
-                )
-            }
-        )
-    )
-)]
-fn save_multiline_comment<'a, S: JournalSink<'a>>(
-    data: &mut ParserTempData<'a>,
-    sink: &mut S,
-    bytes: &'a [u8],
-    ended: bool,
-) {
-    let content =
-        ByteStr::from(&bytes[data.multiline_comment_byte_start..data.multiline_comment_byte_end]);
-    sink.multiline_comment(content, ended);
-    data.multiline_comment_byte_start = 0;
-    data.multiline_comment_byte_end = 0;
 }
 
 #[cfg_attr(
@@ -892,11 +832,11 @@ fn save_directives_group_nodes<'a, S: JournalSink<'a>>(
             line = %format!("{:?}", crate::tracing::Utf8Slice(line)),
             data = %{
                 let first_entry_indent = data.first_entry_indent;
-                let transaction_has_no_comment_entries = data.transaction_has_no_comment_entries;
+                let transaction_has_entries = data.transaction_has_entries;
                 let entries_count = data.transaction_entries.len();
                 format!(
                     "[first_entry_indent={first_entry_indent} \
-                     transaction_has_no_comment_entries={transaction_has_no_comment_entries} \
+                     transaction_has_entries={transaction_has_entries} \
                      entries={entries_count}]"
                 )
             }
@@ -964,11 +904,8 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
 
     let entry_name = ByteStr::from(&line[entry_name_start..entry_name_end]);
 
-    if data.first_entry_indent == 0 {
-        data.first_entry_indent = indent as u16;
-    } else if !data.transaction_has_no_comment_entries {
-        // if the first entry is a comment, the indent is not
-        // properly setted so we need to set it here
+    // the first entry sets the indent of all, even after comments
+    if !data.transaction_has_entries || data.first_entry_indent == 0 {
         data.first_entry_indent = indent as u16;
     }
     // the value ends at a comment or at the end of the line
@@ -1011,7 +948,7 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
     };
 
     data.entry_widths.update(&entry);
-    data.transaction_has_no_comment_entries = true;
+    data.transaction_has_entries = true;
     data.transaction_entries
         .push(TransactionNode::TransactionEntry(entry));
 }
@@ -1036,7 +973,7 @@ fn parse_transaction_title<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
     while end > 0 && line[end - 1].is_ascii_whitespace() {
         end -= 1;
     }
-    data.transaction_title_byte_end = data.transaction_title_byte_start + end;
+    data.transaction_title = Some(&line[..end]);
 
     if let Some(pos) = comment_prefix_pos {
         data.transaction_title_comment = Some(InlineComment {
@@ -1121,40 +1058,30 @@ fn split_transaction_title(title: &[u8]) -> TransactionTitle<'_> {
     any(test, feature = "tracing"),
     tracing::instrument(
         level = "trace",
-        skip(bytes, sink),
+        skip(sink),
         fields(
             data = %{
-                let transaction_title_byte_start = data.transaction_title_byte_start;
-                let transaction_title_byte_end = data.transaction_title_byte_end;
+                let title = data.transaction_title.map(crate::tracing::Utf8Slice);
                 let entries_count = data.transaction_entries.len();
-                format!(
-                    "[transaction_title_byte_start={transaction_title_byte_start} \
-                     transaction_title_byte_end={transaction_title_byte_end} \
-                     entries={entries_count}]"
-                )
+                format!("[title={title:?} entries={entries_count}]")
             }
         )
     )
 )]
-fn save_transaction<'a, S: JournalSink<'a>>(
-    data: &mut ParserTempData<'a>,
-    sink: &mut S,
-    bytes: &'a [u8],
-) {
-    let title = split_transaction_title(
-        &bytes[data.transaction_title_byte_start..data.transaction_title_byte_end],
-    );
+/// Save the current transaction, if any
+fn save_transaction<'a, S: JournalSink<'a>>(data: &mut ParserTempData<'a>, sink: &mut S) {
+    let Some(title) = data.transaction_title.take() else {
+        return;
+    };
     sink.transaction(
-        title,
+        split_transaction_title(title),
         data.transaction_title_comment.take(),
         &mut data.transaction_entries,
         data.first_entry_indent,
         core::mem::take(&mut data.entry_widths),
     );
     data.transaction_entries.clear();
-    data.transaction_title_byte_start = 0;
-    data.transaction_title_byte_end = 0;
-    data.transaction_has_no_comment_entries = false;
+    data.transaction_has_entries = false;
     data.first_entry_indent = 0;
 }
 

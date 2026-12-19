@@ -2,11 +2,6 @@
 
 ## Unreleased - [0.3.11]
 
-### Bug fixes
-
-- Fix entry values longer than 65,535 bytes being cut inside characters,
-  dropping content.
-
 ### Enhancements
 
 - Format journals while parsing them, block by block, instead of building the
