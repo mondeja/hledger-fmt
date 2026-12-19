@@ -947,12 +947,12 @@ fn parse_transaction_title<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
 
     let original_end = end;
 
-    if end < line_length {
-        // go backwards to not include spaces in title
-        let mut ends_with_space = line[end] == b' ' || line[end] == b'\t';
-        while ends_with_space {
+    if comment_prefix.is_some() {
+        // go backwards to not include the comment prefix nor the spaces
+        // before it in the title, whatever follows the prefix
+        end -= 1;
+        while end > 0 && (line[end - 1] == b' ' || line[end - 1] == b'\t') {
             end -= 1;
-            ends_with_space = line[end - 1] == b' ' || line[end - 1] == b'\t';
         }
     }
 

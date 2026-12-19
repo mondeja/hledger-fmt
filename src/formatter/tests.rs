@@ -733,6 +733,48 @@ fn hash_inside_transaction_title() {
     )
 }
 
+#[test]
+fn transaction_title_comment_without_spaces_around_semicolon() {
+    // the ';' is never part of the title, even when no space follows it
+    let expected = r"2026-01-01 * NO SPACE  ;comment
+    Expenses:a  £1.00
+    Assets:b
+
+2026-01-02 * NO SPACE BEFORE  ; comment
+    Expenses:a  £1.00
+    Assets:b
+
+2026-01-03 * TRAILING SEMICOLON  ;
+    Expenses:a  £1.00
+    Assets:b
+
+2026-01-04 * SPACES BEFORE  ;comment
+    Expenses:a  £1.00
+    Assets:b
+";
+    assert_format(
+        r"2026-01-01 * NO SPACE;comment
+    Expenses:a  £1.00
+    Assets:b
+
+2026-01-02 * NO SPACE BEFORE; comment
+    Expenses:a  £1.00
+    Assets:b
+
+2026-01-03 * TRAILING SEMICOLON;
+    Expenses:a  £1.00
+    Assets:b
+
+2026-01-04 * SPACES BEFORE   ;comment
+    Expenses:a  £1.00
+    Assets:b
+",
+        expected,
+    );
+    // formatting is idempotent
+    assert_noop_format(expected);
+}
+
 // Real-world corpus file tests
 // These tests verify that real-world journal files can be parsed and formatted correctly
 
