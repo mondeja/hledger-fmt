@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Profile hledger-fmt and identify potential improvements
 #
-# Usage: ./scripts/profile.sh [parse|format|roundtrip]
+# Usage: ./scripts/profile.sh [parse|roundtrip]
 
 set -euo pipefail
 
@@ -23,15 +23,12 @@ case "$BENCH_TYPE" in
     parse)
         BENCH_NAME="parse"
         ;;
-    format)
-        BENCH_NAME="format"
-        ;;
     roundtrip)
         BENCH_NAME="roundtrip"
         ;;
     *)
         echo "Error: Unknown benchmark type '$BENCH_TYPE'"
-        echo "Usage: $0 [parse|format|roundtrip]"
+        echo "Usage: $0 [parse|roundtrip]"
         exit 1
         ;;
 esac
@@ -58,8 +55,8 @@ echo "  - Look for wide bars (functions taking most time)"
 echo "  - Click to zoom into specific code paths"
 echo ""
 echo "Hot paths to examine:"
-echo "  - Parser: parse_content, maybe_start_with_directive, parse_transaction_entry"
-echo "  - Formatter: format_nodes, extend_entry, spaces::extend"
+echo "  - Parser: parse_into, maybe_start_with_directive, parse_transaction_entry, parse_entry_value"
+echo "  - Formatter: format_transaction, extend_entry, push_spaces"
 echo "  - Utilities: utf8_chars_count, split_value_in_before_decimals_after_decimals"
 echo ""
 echo "See PROFILING.md for more profiling options and analysis tips."

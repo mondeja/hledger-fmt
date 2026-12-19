@@ -13,9 +13,9 @@ export HLEDGER_FMT_BENCH_FILES="basic.journal"
 # Profile the combined parse+format operation
 ./scripts/profile.sh roundtrip
 
-# Profile just parsing or formatting
+# Profile just parsing (formatting happens while parsing, so it is profiled
+# as part of the combined operation)
 ./scripts/profile.sh parse
-./scripts/profile.sh format
 
 # Analyze binary size and code bloat
 ./scripts/bloat-analysis.sh
@@ -39,8 +39,8 @@ HLEDGER_FMT_BENCH_FILES="cheatsheet.hledger,stock-trading.journal" \
   cargo bench --features bench
 ```
 
-This measures parse, format, and combined operations and generates reports in
-`target/criterion/`.
+This measures parsing and the combined parse+format operation, and generates
+reports in `target/criterion/`.
 
 ## Code Size Analysis
 
@@ -85,7 +85,8 @@ Look for:
 2. **Use dynamic dispatch (`dyn Trait`) for rarely-used generics**
 3. **Enable LTO**: `lto = true` in `Cargo.toml`
 4. **Reduce codegen-units**: `codegen-units = 1` for better optimization
-5. **Use `opt-level = "z"`**: Optimize for size instead of speed
+5. **Use `opt-level = "z"`**: Optimize for size instead of speed, as the
+   `release-small` profile does (`cargo build --profile release-small`)
 6. **Strip symbols**: `strip = true` in release profile
 7. **Minimize dependencies**: Remove unused features with `default-features =
 false`
@@ -119,9 +120,9 @@ perf report
 
 Look for functions appearing frequently in profiles:
 
-- **Parser hot paths**: `parse_content`, `maybe_start_with_directive`,
-  `parse_transaction_entry`
-- **Formatter hot paths**: `format_nodes`, `extend_entry`, `spaces::extend`
+- **Parser hot paths**: `parse_into`, `maybe_start_with_directive`,
+  `parse_transaction_entry`, `parse_entry_value`
+- **Formatter hot paths**: `format_transaction`, `extend_entry`, `push_spaces`
 - **Utilities**: `utf8_chars_count`,
   `split_value_in_before_decimals_after_decimals`
 
@@ -192,10 +193,11 @@ if after.len() == 3 {
 
 #### Parser
 
-1. **Value Parsing**: `split_value_in_before_decimals_after_decimals`
-   - Uses `memchr` for fast searching
+1. **Value Parsing**: `parse_entry_value` and
+   `split_value_in_before_decimals_after_decimals`
+   - A single pass phase machine splits each value in up to three amounts
+   - Uses `memchr` for fast searching of decimal marks
    - Optimized with iterator methods
-   - Strategic unsafe for bounds checking
 
 2. **UTF-8 Character Counting**: `utf8_chars_count`
    - Counts non-continuation bytes
@@ -205,19 +207,18 @@ if after.len() == 3 {
 3. **Line Parsing**
    - Uses `memchr` for newline detection
    - Minimal allocations
-   - Pre-allocated vectors
+   - Vectors of entries and directives reused across blocks
 
 #### Formatter
 
-1. **Space Generation**: `spaces::extend`
-   - Constant arrays up to 256 bytes
-   - `ptr::write_bytes` for large counts
-   - Fast paths for 0, 1, and small counts
+1. **Space Generation**: `push_spaces`
+   - `Vec::resize`, which compiles to `memset`
 
-2. **Buffer Management**
-   - Pre-allocate with estimated length
-   - Reuse buffers across entries
-   - Minimize reallocations
+2. **Formatting While Parsing**: `format_bytes`
+   - Each block is formatted as soon as the parser completes it, without
+     building the tree of the whole journal
+   - The output buffer is pre-allocated with the length of the input
+   - Transaction entries are stored inline, without allocating each of them
 
 3. **Entry Formatting**: `extend_entry`
    - Pre-calculated maximum lengths

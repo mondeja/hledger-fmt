@@ -2,9 +2,13 @@
 mod tests;
 use crate::Vec;
 
+use crate::byte_str::ByteStr;
 use crate::parser::{
-    Directive, DirectiveNode, IndentedComment, JournalCstNode, JournalFile, TransactionNode,
+    errors::SyntaxError, Directive, DirectiveNode, EntryWidths, IndentedComment, InlineComment,
+    JournalSink, TransactionEntry, TransactionNode,
 };
+#[cfg(test)]
+use crate::parser::{JournalCstNode, JournalFile};
 
 pub struct FormatJournalOptions {
     estimated_length: usize,
@@ -68,6 +72,7 @@ fn format_content(nodes: &JournalFile) -> Vec<u8> {
     format_content_with_options(nodes, &FormatJournalOptions::default())
 }
 
+#[cfg(test)]
 pub(crate) fn format_content_with_options(
     nodes: &JournalFile,
     opts: &FormatJournalOptions,
@@ -77,6 +82,70 @@ pub(crate) fn format_content_with_options(
     buffer
 }
 
+/// Format the content of a journal while parsing it, block by block,
+/// without building its full tree
+pub(crate) fn format_bytes(
+    content: &[u8],
+    opts: &FormatJournalOptions,
+) -> Result<Vec<u8>, SyntaxError> {
+    let mut buffer = Vec::with_capacity(opts.estimated_length);
+    let mut sink = FormatterSink {
+        buffer: &mut buffer,
+        entry_spacing: opts.entry_spacing,
+    };
+    crate::parser::parse_into(content, &mut sink)?;
+    Ok(buffer)
+}
+
+/// Formats the nodes of a journal into a buffer as the parser completes them
+struct FormatterSink<'b> {
+    buffer: &'b mut Vec<u8>,
+    entry_spacing: usize,
+}
+
+impl<'a> JournalSink<'a> for FormatterSink<'_> {
+    #[inline]
+    fn empty_line(&mut self) {
+        self.buffer.push(b'\n');
+    }
+
+    #[inline]
+    fn single_line_comment(&mut self, comment: IndentedComment<'a>) {
+        format_single_line_comment(self.buffer, &comment);
+    }
+
+    #[inline]
+    fn multiline_comment(&mut self, content: ByteStr<'a>, ended: bool) {
+        format_multiline_comment(self.buffer, &content, ended);
+    }
+
+    #[inline]
+    fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: u16) {
+        format_directives_group(self.buffer, nodes, max_name_content_len);
+    }
+
+    #[inline]
+    fn transaction(
+        &mut self,
+        title: ByteStr<'a>,
+        title_comment: Option<InlineComment<'a>>,
+        entries: &mut Vec<TransactionNode<'a>>,
+        first_entry_indent: u16,
+        widths: EntryWidths,
+    ) {
+        format_transaction(
+            self.buffer,
+            &title,
+            title_comment.as_ref(),
+            entries,
+            first_entry_indent,
+            &widths,
+            self.entry_spacing,
+        );
+    }
+}
+
+#[cfg(test)]
 fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize) {
     #[cfg(any(test, feature = "tracing"))]
     {
@@ -87,196 +156,37 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
 
     for node in nodes {
         match node {
-            JournalCstNode::SingleLineComment(IndentedComment {
-                content,
-                prefix,
-                indent,
-                ..
-            }) => {
-                spaces::extend(buffer, *indent as usize);
-                buffer.push(*prefix as u8);
-                buffer.extend_from_slice(content);
-                buffer.push(b'\n');
+            JournalCstNode::SingleLineComment(comment) => {
+                format_single_line_comment(buffer, comment);
             }
             JournalCstNode::EmptyLine => {
                 buffer.push(b'\n');
             }
             JournalCstNode::MultilineComment { content, ended } => {
-                buffer.extend_from_slice(b"comment\n");
-                buffer.extend_from_slice(content);
-                if !content.is_empty() && !content.ends_with(b"\n") {
-                    // not ended comment at the end of content without newline
-                    buffer.push(b'\n');
-                }
-                if *ended {
-                    buffer.extend_from_slice(b"end comment\n");
-                }
+                format_multiline_comment(buffer, content, *ended);
             }
             JournalCstNode::DirectivesGroup {
                 nodes,
                 max_name_content_len,
-                ..
             } => {
-                for node in nodes {
-                    match node {
-                        DirectiveNode::Directive(Directive {
-                            name,
-                            content,
-                            comment,
-                            name_chars_count,
-                            content_chars_count,
-                            ..
-                        }) => {
-                            buffer.extend_from_slice(name);
-                            buffer.push(b' ');
-                            buffer.extend_from_slice(content);
-
-                            if let Some(comment) = comment {
-                                spaces::extend(
-                                    buffer,
-                                    2 + *max_name_content_len as usize
-                                        - *name_chars_count as usize
-                                        - *content_chars_count as usize,
-                                );
-                                buffer.push(comment.prefix as u8);
-                                buffer.extend_from_slice(&comment.content);
-                            }
-                            buffer.push(b'\n');
-                        }
-                        DirectiveNode::Subdirective(content) => {
-                            spaces::extend(buffer, 2);
-                            buffer.extend_from_slice(content);
-                            buffer.push(b'\n');
-                        }
-                        DirectiveNode::SingleLineComment(IndentedComment {
-                            content,
-                            prefix,
-                            ..
-                        }) => {
-                            spaces::extend(buffer, *max_name_content_len as usize + 3);
-                            buffer.push(*prefix as u8);
-                            buffer.extend_from_slice(content);
-                            buffer.push(b'\n');
-                        }
-                    }
-                }
+                format_directives_group(buffer, nodes, *max_name_content_len);
             }
             JournalCstNode::Transaction {
                 title,
                 title_comment,
                 entries,
                 first_entry_indent,
-                max_entry_name_len,
-                max_entry_value_first_part_before_decimals_len,
-                max_entry_value_first_part_after_decimals_len,
-                max_entry_value_first_separator_len,
-                max_entry_value_second_part_before_decimals_len,
-                max_entry_value_second_part_after_decimals_len,
-                max_entry_value_second_separator_len,
-                max_entry_value_third_part_before_decimals_len,
-                max_entry_value_third_part_after_decimals_len,
+                widths,
             } => {
-                buffer.extend_from_slice(title);
-                if let Some(comment) = title_comment {
-                    spaces::extend(buffer, 2);
-                    buffer.push(comment.prefix as u8);
-                    buffer.extend_from_slice(&comment.content);
-                }
-                buffer.push(b'\n');
-
-                // Cache title_chars_count outside the loop since title doesn't change
-                let title_chars_count = title.chars_count();
-
-                for entry in entries {
-                    match entry {
-                        TransactionNode::TransactionEntry(inner) => {
-                            let e = inner.as_ref();
-
-                            if let Some(ref comment) = e.comment {
-                                // Use cached chars_count values
-                                let after_decimals_chars_count =
-                                    if !e.value_second_separator.is_empty() {
-                                        e.value_third_part_after_decimals_chars_count as usize
-                                    } else if !e.value_first_separator.is_empty() {
-                                        e.value_second_part_after_decimals_chars_count as usize
-                                    } else {
-                                        e.value_first_part_after_decimals_chars_count as usize
-                                    };
-
-                                let mut entry_line_buffer = Vec::with_capacity(e.name.len() + 32);
-                                extend_entry(
-                                    &mut entry_line_buffer,
-                                    e,
-                                    *first_entry_indent,
-                                    *max_entry_name_len,
-                                    *max_entry_value_first_part_before_decimals_len,
-                                    *max_entry_value_first_part_after_decimals_len,
-                                    *max_entry_value_first_separator_len,
-                                    *max_entry_value_second_part_before_decimals_len,
-                                    *max_entry_value_second_part_after_decimals_len,
-                                    *max_entry_value_second_separator_len,
-                                    *max_entry_value_third_part_before_decimals_len,
-                                    entry_spacing,
-                                );
-
-                                let comment_separation = if !e.value_second_separator.is_empty() {
-                                    entry_spacing
-                                        + *max_entry_value_third_part_after_decimals_len as usize
-                                        - after_decimals_chars_count
-                                } else if !e.value_first_separator.is_empty() {
-                                    entry_spacing
-                                        + *max_entry_value_second_part_after_decimals_len as usize
-                                        - after_decimals_chars_count
-                                } else {
-                                    entry_spacing
-                                        + *max_entry_value_first_part_after_decimals_len as usize
-                                        - after_decimals_chars_count
-                                };
-
-                                let entry_line_chars_count =
-                                    crate::byte_str::utf8_chars_count(&entry_line_buffer);
-
-                                buffer.append(&mut entry_line_buffer);
-
-                                let n_spaces = if title_chars_count + 2 > entry_line_chars_count + 2
-                                {
-                                    title_chars_count + 2 - entry_line_chars_count
-                                } else {
-                                    comment_separation
-                                };
-                                spaces::extend(buffer, n_spaces);
-                                buffer.push(comment.prefix as u8);
-                                buffer.extend_from_slice(&comment.content);
-                            } else {
-                                extend_entry(
-                                    buffer,
-                                    e,
-                                    *first_entry_indent,
-                                    *max_entry_name_len,
-                                    *max_entry_value_first_part_before_decimals_len,
-                                    *max_entry_value_first_part_after_decimals_len,
-                                    *max_entry_value_first_separator_len,
-                                    *max_entry_value_second_part_before_decimals_len,
-                                    *max_entry_value_second_part_after_decimals_len,
-                                    *max_entry_value_second_separator_len,
-                                    *max_entry_value_third_part_before_decimals_len,
-                                    entry_spacing,
-                                );
-                            }
-                            buffer.push(b'\n');
-                        }
-                        TransactionNode::SingleLineComment(IndentedComment {
-                            content,
-                            prefix,
-                            ..
-                        }) => {
-                            spaces::extend(buffer, *first_entry_indent as usize);
-                            buffer.push(*prefix as u8);
-                            buffer.extend_from_slice(content);
-                            buffer.push(b'\n');
-                        }
-                    }
-                }
+                format_transaction(
+                    buffer,
+                    title,
+                    title_comment.as_ref(),
+                    entries,
+                    *first_entry_indent,
+                    widths,
+                    entry_spacing,
+                );
             }
         }
     }
@@ -290,111 +200,181 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[inline]
-fn extend_entry(
-    buffer: &mut Vec<u8>,
-    entry: &crate::parser::TransactionEntry,
-    first_entry_indent: u16,
-    max_entry_name_len: u16,
-    max_entry_value_first_part_before_decimals_len: u16,
-    max_entry_value_first_part_after_decimals_len: u16,
-    max_entry_value_first_separator_len: u16,
-    max_entry_value_second_part_before_decimals_len: u16,
-    max_entry_value_second_part_after_decimals_len: u16,
-    max_entry_value_second_separator_len: u16,
-    max_entry_value_third_part_before_decimals_len: u16,
-    entry_spacing: usize,
-) {
-    spaces::extend(buffer, first_entry_indent as usize);
-    buffer.extend_from_slice(&entry.name);
-    if !entry.value_first_part_before_decimals.is_empty()
-        || !entry.value_first_part_after_decimals.is_empty()
-    {
-        let n_spaces = entry_spacing + max_entry_name_len as usize
-            - entry.name_chars_count as usize
-            + max_entry_value_first_part_before_decimals_len as usize
-            - entry.value_first_part_before_decimals_chars_count as usize;
-        spaces::extend(buffer, n_spaces);
-    }
-    buffer.extend_from_slice(&entry.value_first_part_before_decimals);
-    buffer.extend_from_slice(&entry.value_first_part_after_decimals);
-
-    if !entry.value_first_separator.is_empty() {
-        let n_spaces = entry_spacing + max_entry_value_first_part_after_decimals_len as usize
-            - entry.value_first_part_after_decimals_chars_count as usize;
-        spaces::extend(buffer, n_spaces);
-    }
-    buffer.extend_from_slice(&entry.value_first_separator);
-    if !entry.value_second_part_before_decimals.is_empty()
-        || !entry.value_second_part_after_decimals.is_empty()
-    {
-        let value_first_separator_len = entry.value_first_separator.len();
-        let n_spaces = entry_spacing + max_entry_value_first_separator_len as usize
-            - value_first_separator_len
-            + max_entry_value_second_part_before_decimals_len as usize
-            - entry.value_second_part_before_decimals_chars_count as usize;
-        spaces::extend(buffer, n_spaces);
-    }
-    buffer.extend_from_slice(&entry.value_second_part_before_decimals);
-    buffer.extend_from_slice(&entry.value_second_part_after_decimals);
-
-    if !entry.value_second_separator.is_empty() {
-        let n_spaces = entry_spacing + max_entry_value_second_part_after_decimals_len as usize
-            - entry.value_second_part_after_decimals_chars_count as usize;
-        spaces::extend(buffer, n_spaces);
-    }
-    buffer.extend_from_slice(&entry.value_second_separator);
-    if !entry.value_third_part_before_decimals.is_empty()
-        || !entry.value_third_part_after_decimals.is_empty()
-    {
-        let value_second_separator_len = entry.value_second_separator.len();
-        let n_spaces = entry_spacing + max_entry_value_second_separator_len as usize
-            - value_second_separator_len
-            + max_entry_value_third_part_before_decimals_len as usize
-            - entry.value_third_part_before_decimals_chars_count as usize;
-        spaces::extend(buffer, n_spaces);
-    }
-    buffer.extend_from_slice(&entry.value_third_part_before_decimals);
-    buffer.extend_from_slice(&entry.value_third_part_after_decimals);
+fn format_single_line_comment(buffer: &mut Vec<u8>, comment: &IndentedComment) {
+    push_spaces(buffer, comment.indent as usize);
+    buffer.push(comment.prefix as u8);
+    buffer.extend_from_slice(&comment.content);
+    buffer.push(b'\n');
 }
 
-mod spaces {
-    use crate::Vec;
-
-    /// Generate a compile-time array of spaces of size N,
-    /// to avoid allocating strings at runtime using " ".repeat(N).
-    const fn make_spaces<const N: usize>() -> [u8; N] {
-        [b' '; N]
+#[inline]
+fn format_multiline_comment(buffer: &mut Vec<u8>, content: &[u8], ended: bool) {
+    buffer.extend_from_slice(b"comment\n");
+    buffer.extend_from_slice(content);
+    if !content.is_empty() && !content.ends_with(b"\n") {
+        // not ended comment at the end of content without newline
+        buffer.push(b'\n');
     }
+    if ended {
+        buffer.extend_from_slice(b"end comment\n");
+    }
+}
 
-    const SPACES_64: [u8; 64] = make_spaces::<64>();
-    // Add a larger buffer for common larger space counts
-    const SPACES_256: [u8; 256] = make_spaces::<256>();
+#[inline]
+fn format_directives_group(
+    buffer: &mut Vec<u8>,
+    nodes: &[DirectiveNode],
+    max_name_content_len: u16,
+) {
+    for node in nodes {
+        match node {
+            DirectiveNode::Directive(Directive {
+                name,
+                content,
+                comment,
+                name_chars_count,
+                content_chars_count,
+            }) => {
+                buffer.extend_from_slice(name);
+                buffer.push(b' ');
+                buffer.extend_from_slice(content);
 
-    #[inline(always)]
-    pub fn extend(buffer: &mut Vec<u8>, n: usize) {
-        // Fast paths for common values to avoid slice operations overhead
-        match n {
-            0 => (),                // No-op for zero spaces
-            1 => buffer.push(b' '), // Direct push for single space
-            2..=64 => {
-                buffer.extend_from_slice(&SPACES_64[..n]);
-            }
-            65..=256 => {
-                buffer.extend_from_slice(&SPACES_256[..n]);
-            }
-            _ => {
-                // For very large counts, use a more efficient approach
-                buffer.reserve(n);
-                let old_len = buffer.len();
-                // SAFETY: We just reserved exactly n bytes
-                unsafe {
-                    let ptr = buffer.as_mut_ptr().add(old_len);
-                    core::ptr::write_bytes(ptr, b' ', n);
-                    buffer.set_len(old_len + n);
+                if let Some(comment) = comment {
+                    push_spaces(
+                        buffer,
+                        2 + max_name_content_len as usize
+                            - *name_chars_count as usize
+                            - *content_chars_count as usize,
+                    );
+                    buffer.push(comment.prefix as u8);
+                    buffer.extend_from_slice(&comment.content);
                 }
+                buffer.push(b'\n');
+            }
+            DirectiveNode::Subdirective(content) => {
+                push_spaces(buffer, 2);
+                buffer.extend_from_slice(content);
+                buffer.push(b'\n');
+            }
+            DirectiveNode::SingleLineComment(IndentedComment {
+                content, prefix, ..
+            }) => {
+                push_spaces(buffer, max_name_content_len as usize + 3);
+                buffer.push(*prefix as u8);
+                buffer.extend_from_slice(content);
+                buffer.push(b'\n');
             }
         }
     }
+}
+
+#[inline]
+fn format_transaction(
+    buffer: &mut Vec<u8>,
+    title: &ByteStr,
+    title_comment: Option<&InlineComment>,
+    entries: &[TransactionNode],
+    first_entry_indent: u16,
+    widths: &EntryWidths,
+    entry_spacing: usize,
+) {
+    buffer.extend_from_slice(title);
+    if let Some(comment) = title_comment {
+        push_spaces(buffer, 2);
+        buffer.push(comment.prefix as u8);
+        buffer.extend_from_slice(&comment.content);
+    }
+    buffer.push(b'\n');
+
+    // Cache title_chars_count outside the loop since title doesn't change
+    let title_chars_count = title.chars_count();
+
+    for entry in entries {
+        match entry {
+            TransactionNode::TransactionEntry(e) => {
+                let line_start = buffer.len();
+                extend_entry(buffer, e, first_entry_indent, widths, entry_spacing);
+
+                if let Some(ref comment) = e.comment {
+                    // align the comment after the widest rest of the last amount
+                    let last = if !e.separators[1].is_empty() {
+                        2
+                    } else if !e.separators[0].is_empty() {
+                        1
+                    } else {
+                        0
+                    };
+                    let comment_separation = entry_spacing + widths.amounts[last].1 as usize
+                        - e.amounts_chars_counts[last].1 as usize;
+
+                    let entry_line_chars_count =
+                        crate::byte_str::utf8_chars_count(&buffer[line_start..]);
+                    let n_spaces = if title_chars_count + 2 > entry_line_chars_count + 2 {
+                        title_chars_count + 2 - entry_line_chars_count
+                    } else {
+                        comment_separation
+                    };
+                    push_spaces(buffer, n_spaces);
+                    buffer.push(comment.prefix as u8);
+                    buffer.extend_from_slice(&comment.content);
+                }
+                buffer.push(b'\n');
+            }
+            TransactionNode::SingleLineComment(IndentedComment {
+                content, prefix, ..
+            }) => {
+                push_spaces(buffer, first_entry_indent as usize);
+                buffer.push(*prefix as u8);
+                buffer.extend_from_slice(content);
+                buffer.push(b'\n');
+            }
+        }
+    }
+}
+
+/// Write the entry name and its value, aligning each part of its amounts
+#[inline]
+fn extend_entry(
+    buffer: &mut Vec<u8>,
+    entry: &TransactionEntry,
+    indent: u16,
+    widths: &EntryWidths,
+    entry_spacing: usize,
+) {
+    push_spaces(buffer, indent as usize);
+    buffer.extend_from_slice(&entry.name);
+
+    for (k, amount) in entry.amounts.iter().enumerate() {
+        // the text before the amount, its width and the widest one
+        let (previous_chars_count, previous_width) = if k == 0 {
+            (entry.name_chars_count as usize, widths.name)
+        } else {
+            let separator = &entry.separators[k - 1];
+            if !separator.is_empty() {
+                // align the separator after the widest rest of the previous amount
+                let n_spaces = entry_spacing + widths.amounts[k - 1].1 as usize
+                    - entry.amounts_chars_counts[k - 1].1 as usize;
+                push_spaces(buffer, n_spaces);
+            }
+            buffer.extend_from_slice(separator);
+            (separator.len(), widths.separators[k - 1])
+        };
+
+        if !amount.is_empty() {
+            // align the part before the decimals with the widest one
+            let n_spaces = entry_spacing + previous_width as usize - previous_chars_count
+                + widths.amounts[k].0 as usize
+                - entry.amounts_chars_counts[k].0 as usize;
+            push_spaces(buffer, n_spaces);
+        }
+        buffer.extend_from_slice(&amount.before_decimals);
+        buffer.extend_from_slice(&amount.after_decimals);
+    }
+}
+
+/// Append `n` spaces to the buffer
+#[inline(always)]
+fn push_spaces(buffer: &mut Vec<u8>, n: usize) {
+    buffer.resize(buffer.len() + n, b' ');
 }

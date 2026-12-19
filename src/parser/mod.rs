@@ -1,4 +1,4 @@
-use crate::{Box, Vec};
+use crate::Vec;
 
 pub mod errors;
 #[cfg(test)]
@@ -9,9 +9,11 @@ use crate::byte_str::ByteStr;
 use errors::SyntaxError;
 
 /// A journal file
+#[cfg(test)]
 pub type JournalFile<'a> = Vec<JournalCstNode<'a>>;
 
 /// Each node in a journal file
+#[cfg(test)]
 #[cfg_attr(any(test, feature = "tracing"), derive(Debug, PartialEq))]
 pub enum JournalCstNode<'a> {
     /// An empty line
@@ -55,17 +57,8 @@ pub enum JournalCstNode<'a> {
         entries: Vec<TransactionNode<'a>>,
         /// Indent of the first transaction entry (u16 max: 65,535 - more than sufficient)
         first_entry_indent: u16,
-        /// Maximum length of the entry names (u16 max: 65,535 - more than sufficient)
-        max_entry_name_len: u16,
-
-        max_entry_value_first_part_before_decimals_len: u16,
-        max_entry_value_first_part_after_decimals_len: u16,
-        max_entry_value_first_separator_len: u16,
-        max_entry_value_second_part_before_decimals_len: u16,
-        max_entry_value_second_part_after_decimals_len: u16,
-        max_entry_value_second_separator_len: u16,
-        max_entry_value_third_part_before_decimals_len: u16,
-        max_entry_value_third_part_after_decimals_len: u16,
+        /// Maximum widths of the parts of the entries, to align them
+        widths: EntryWidths,
     },
 }
 
@@ -139,30 +132,77 @@ pub enum DirectiveNode<'a> {
 pub struct TransactionEntry<'a> {
     /// Entry name
     pub name: ByteStr<'a>,
-    pub value_first_part_before_decimals: ByteStr<'a>,
-    pub value_first_part_after_decimals: ByteStr<'a>,
-    pub value_first_separator: ByteStr<'a>,
-    pub value_second_part_before_decimals: ByteStr<'a>,
-    pub value_second_part_after_decimals: ByteStr<'a>,
-    pub value_second_separator: ByteStr<'a>,
-    pub value_third_part_before_decimals: ByteStr<'a>,
-    pub value_third_part_after_decimals: ByteStr<'a>,
+    /// Amounts of the entry value, like an amount, its cost and a balance
+    /// assertion, empty when not present
+    pub amounts: [EntryAmount<'a>; 3],
+    /// Separators between the amounts (`@`, `@@`, `=`, `==`...)
+    pub separators: [ByteStr<'a>; 2],
     /// Comment associated with the entry
     pub comment: Option<InlineComment<'a>>,
-    /// Cached character counts
+    /// Cached character count of the name
     pub(crate) name_chars_count: u16,
-    pub(crate) value_first_part_before_decimals_chars_count: u16,
-    pub(crate) value_first_part_after_decimals_chars_count: u16,
-    pub(crate) value_second_part_before_decimals_chars_count: u16,
-    pub(crate) value_second_part_after_decimals_chars_count: u16,
-    pub(crate) value_third_part_before_decimals_chars_count: u16,
-    pub(crate) value_third_part_after_decimals_chars_count: u16,
+    /// Cached character counts of the parts before and after the decimals of
+    /// each amount, kept together here to avoid padding inside the amounts
+    pub(crate) amounts_chars_counts: [(u16, u16); 3],
+}
+
+/// An amount of a transaction entry value, split by its decimals to align them
+#[cfg_attr(any(test, feature = "tracing"), derive(Debug, PartialEq))]
+pub struct EntryAmount<'a> {
+    /// Part before the decimals, like the sign, the commodity and the units
+    pub before_decimals: ByteStr<'a>,
+    /// Rest of the amount, like the decimal mark, the decimals and the commodity
+    pub after_decimals: ByteStr<'a>,
+}
+
+impl<'a> EntryAmount<'a> {
+    /// Character counts of the parts before and after the decimals
+    #[inline]
+    fn chars_counts(&self) -> (u16, u16) {
+        (
+            self.before_decimals.chars_count() as u16,
+            self.after_decimals.chars_count() as u16,
+        )
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.before_decimals.is_empty() && self.after_decimals.is_empty()
+    }
+}
+
+/// Maximum widths, in characters, of the parts of the entries of a
+/// transaction, to align them (u16 max: 65,535 - more than sufficient)
+#[derive(Default, Clone, Copy)]
+#[cfg_attr(any(test, feature = "tracing"), derive(Debug, PartialEq))]
+pub struct EntryWidths {
+    /// Width of the entry names
+    pub(crate) name: u16,
+    /// Widths of the parts before and after the decimals of each amount
+    pub(crate) amounts: [(u16, u16); 3],
+    /// Widths of the separators between amounts
+    pub(crate) separators: [u16; 2],
+}
+
+impl EntryWidths {
+    /// Widen the widths to fit the parts of the entry
+    #[inline]
+    fn update(&mut self, entry: &TransactionEntry) {
+        self.name = self.name.max(entry.name_chars_count);
+        for (width, counts) in self.amounts.iter_mut().zip(&entry.amounts_chars_counts) {
+            width.0 = width.0.max(counts.0);
+            width.1 = width.1.max(counts.1);
+        }
+        for (width, separator) in self.separators.iter_mut().zip(&entry.separators) {
+            *width = (*width).max(separator.len() as u16);
+        }
+    }
 }
 
 /// A transaction entry or a single line comment
 #[cfg_attr(any(test, feature = "tracing"), derive(Debug, PartialEq))]
 pub enum TransactionNode<'a> {
-    TransactionEntry(Box<TransactionEntry<'a>>),
+    TransactionEntry(TransactionEntry<'a>),
     SingleLineComment(IndentedComment<'a>),
 }
 
@@ -187,18 +227,8 @@ struct ParserTempData<'a> {
     transaction_has_no_comment_entries: bool,
     /// Indent of the first transaction entry (u16 max: 65,535 - more than sufficient)
     first_entry_indent: u16,
-    /// Maximum length of the entry names (u16 max: 65,535 - more than sufficient)
-    max_entry_name_len: u16,
-    max_entry_value_first_part_before_decimals_len: u16,
-    max_entry_value_first_part_after_decimals_len: u16,
-    max_entry_value_first_separator_len: u16,
-    max_entry_value_second_part_before_decimals_len: u16,
-    max_entry_value_second_part_after_decimals_len: u16,
-    max_entry_value_second_separator_len: u16,
-    max_entry_value_third_part_before_decimals_len: u16,
-    max_entry_value_third_part_after_decimals_len: u16,
-    /// Reusable entry value parser to avoid allocations
-    entry_value_parser: EntryValueParser,
+    /// Maximum widths of the parts of the entries, to align them
+    entry_widths: EntryWidths,
 }
 
 impl<'a> ParserTempData<'a> {
@@ -207,14 +237,136 @@ impl<'a> ParserTempData<'a> {
     }
 }
 
-pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::SyntaxError> {
+/// Receives the nodes of a journal, in order, as soon as the parser
+/// completes each of them, so they can be stored or formatted while parsing.
+///
+/// The vectors of directives and transaction entries are lent to the sink,
+/// which can take them or only read them. The parser empties them after, to
+/// reuse them for the next group of directives or transaction.
+pub(crate) trait JournalSink<'a> {
+    fn empty_line(&mut self);
+    fn single_line_comment(&mut self, comment: IndentedComment<'a>);
+    fn multiline_comment(&mut self, content: ByteStr<'a>, ended: bool);
+    fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: u16);
+    fn transaction(
+        &mut self,
+        title: ByteStr<'a>,
+        title_comment: Option<InlineComment<'a>>,
+        entries: &mut Vec<TransactionNode<'a>>,
+        first_entry_indent: u16,
+        widths: EntryWidths,
+    );
+}
+
+/// Store the nodes in a journal file
+#[cfg(test)]
+impl<'a> JournalSink<'a> for JournalFile<'a> {
+    #[inline]
+    fn empty_line(&mut self) {
+        self.push(JournalCstNode::EmptyLine);
+    }
+
+    #[inline]
+    fn single_line_comment(&mut self, comment: IndentedComment<'a>) {
+        self.push(JournalCstNode::SingleLineComment(comment));
+    }
+
+    #[inline]
+    fn multiline_comment(&mut self, content: ByteStr<'a>, ended: bool) {
+        self.push(JournalCstNode::MultilineComment { content, ended });
+    }
+
+    #[inline]
+    // drain instead of `mem::take` to keep the parser vector capacity
+    #[allow(clippy::drain_collect)]
+    fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: u16) {
+        // copy the nodes, so the parser keeps the vector capacity for the
+        // next group instead of growing a new vector from zero
+        self.push(JournalCstNode::DirectivesGroup {
+            nodes: nodes.drain(..).collect(),
+            max_name_content_len,
+        });
+    }
+
+    #[inline]
+    // drain instead of `mem::take` to keep the parser vector capacity
+    #[allow(clippy::drain_collect)]
+    fn transaction(
+        &mut self,
+        title: ByteStr<'a>,
+        title_comment: Option<InlineComment<'a>>,
+        entries: &mut Vec<TransactionNode<'a>>,
+        first_entry_indent: u16,
+        widths: EntryWidths,
+    ) {
+        self.push(JournalCstNode::Transaction {
+            title,
+            title_comment,
+            // copy the entries, so the parser keeps the vector capacity for
+            // the next transaction instead of growing a new vector from zero
+            entries: entries.drain(..).collect(),
+            first_entry_indent,
+            widths,
+        });
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::SyntaxError> {
+    // Start with a modest capacity; Vec grows as needed without huge upfront allocations.
+    let mut journal = Vec::with_capacity(16);
+    parse_into(bytes, &mut journal)?;
+    Ok(journal)
+}
+
+/// Discard the nodes, to benchmark the parser alone
+#[cfg(feature = "bench")]
+pub(crate) struct DiscardSink;
+
+#[cfg(feature = "bench")]
+impl<'a> JournalSink<'a> for DiscardSink {
+    #[inline]
+    fn empty_line(&mut self) {}
+
+    #[inline]
+    fn single_line_comment(&mut self, _comment: IndentedComment<'a>) {}
+
+    #[inline]
+    fn multiline_comment(&mut self, _content: ByteStr<'a>, _ended: bool) {}
+
+    #[inline]
+    fn directives_group(
+        &mut self,
+        _nodes: &mut Vec<DirectiveNode<'a>>,
+        _max_name_content_len: u16,
+    ) {
+    }
+
+    #[inline]
+    fn transaction(
+        &mut self,
+        _title: ByteStr<'a>,
+        _title_comment: Option<InlineComment<'a>>,
+        _entries: &mut Vec<TransactionNode<'a>>,
+        _first_entry_indent: u16,
+        _widths: EntryWidths,
+    ) {
+    }
+}
+
+/// Parse a journal content, passing its nodes to the sink in order
+#[inline(always)]
+pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
+    bytes: &'a [u8],
+    sink: &mut S,
+) -> Result<(), errors::SyntaxError> {
     #[cfg(any(test, feature = "tracing"))]
     {
         // TODO: if not using here, the `bytes` argument is propagared to all children
         // even when using skip(bytes)
         let _span = tracing::span!(
             tracing::Level::TRACE,
-            "parse_content",
+            "parse_into",
             bytes = format!("{}", crate::tracing::Utf8Slice(bytes))
         )
         .entered();
@@ -222,8 +374,6 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
 
     let mut inside_multiline_comment = false;
     let mut data = ParserTempData::new();
-    // Start with a modest capacity; Vec grows as needed without huge upfront allocations.
-    let mut journal = Vec::with_capacity(16);
 
     let mut lineno = 1;
     let mut byteno = 0;
@@ -247,7 +397,7 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
 
         if line_end == byteno && !inside_multiline_comment {
             // empty line (inside multiline comments is part of their content)
-            process_empty_line(&mut journal, &mut data, bytes);
+            process_empty_line(sink, &mut data, bytes);
             byteno = line_end_including_newline;
             lineno += 1;
             continue;
@@ -259,7 +409,7 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
         {
             let _span = tracing::span!(
                 tracing::Level::TRACE,
-                "parse_content(line)",
+                "parse_into(line)",
                 line = format!("{}", crate::tracing::Utf8Slice(line)),
                 lineno,
                 inside_multiline_comment,
@@ -269,7 +419,7 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
 
         if inside_multiline_comment {
             if line == b"end comment" {
-                save_multiline_comment(&mut data, &mut journal, bytes, true);
+                save_multiline_comment(&mut data, sink, bytes, true);
                 inside_multiline_comment = false;
             } else {
                 if data.multiline_comment_byte_start == 0 {
@@ -299,12 +449,12 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
 
             if all_whitespace {
                 // empty line (only spaces or tabs)
-                process_empty_line(&mut journal, &mut data, bytes);
+                process_empty_line(sink, &mut data, bytes);
             } else if data.transaction_title_byte_start == 0 && data.transaction_title_byte_end == 0
             {
                 // probably single line comment that starts with a space,
                 // but could be also a subdirective
-                parse_single_line_comment_or_subdirective(line, lineno, &mut data, &mut journal)?;
+                parse_single_line_comment_or_subdirective(line, lineno, &mut data, sink)?;
             } else {
                 // maybe inside transaction entry, but could be also a single
                 // line comment inside a transaction group
@@ -315,7 +465,7 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
             {
                 let _span = tracing::span!(
                     tracing::Level::TRACE,
-                    "parse_content(single line comment)",
+                    "parse_into(single line comment)",
                     "line[0]" = format!("{}", first_byte as char),
                 )
                 .entered();
@@ -334,7 +484,7 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
                 && data.transaction_title_byte_start == 0
                 && data.transaction_title_byte_end == 0
             {
-                journal.push(JournalCstNode::SingleLineComment(comment));
+                sink.single_line_comment(comment);
             } else if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0
             {
                 data.transaction_entries
@@ -346,7 +496,7 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
         } else if let Some(name) = unsafe { maybe_start_with_directive(line) } {
             // a directive ends the current transaction
             if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
-                save_transaction(&mut data, &mut journal, bytes);
+                save_transaction(&mut data, sink, bytes);
             }
             parse_directive(name, line, &mut data);
         } else if line != b"comment" {
@@ -354,16 +504,16 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
 
             if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
                 // if we are in a current transaction, save it adding a newline
-                process_empty_line(&mut journal, &mut data, bytes);
+                process_empty_line(sink, &mut data, bytes);
             } else if !data.directives_group_nodes.is_empty() {
-                save_directives_group_nodes(&mut data, &mut journal);
+                save_directives_group_nodes(&mut data, sink);
             }
 
             data.transaction_title_byte_start = byteno;
             parse_transaction_title(line, &mut data);
         } else {
             // a multiline comment ends the current directives group or transaction
-            save_open_block(&mut data, &mut journal, bytes);
+            save_open_block(&mut data, sink, bytes);
             inside_multiline_comment = true;
         }
 
@@ -378,21 +528,21 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
             data.multiline_comment_byte_end = byteno;
         }
 
-        save_multiline_comment(&mut data, &mut journal, bytes, false);
+        save_multiline_comment(&mut data, sink, bytes, false);
     } else if !data.directives_group_nodes.is_empty() {
-        save_directives_group_nodes(&mut data, &mut journal);
+        save_directives_group_nodes(&mut data, sink);
     } else if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
-        save_transaction(&mut data, &mut journal, bytes);
+        save_transaction(&mut data, sink, bytes);
     }
 
-    Ok(journal)
+    Ok(())
 }
 
 #[cfg_attr(
     any(test, feature = "tracing"),
     tracing::instrument(
         level = "trace",
-        skip(journal, bytes),
+        skip(sink, bytes),
         fields(
             data = %{
                 let directives_count = data.directives_group_nodes.len();
@@ -407,26 +557,26 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
         )
     )
 )]
-fn process_empty_line<'a>(
-    journal: &mut Vec<JournalCstNode<'a>>,
+fn process_empty_line<'a, S: JournalSink<'a>>(
+    sink: &mut S,
     data: &mut ParserTempData<'a>,
     bytes: &'a [u8],
 ) {
-    save_open_block(data, journal, bytes);
-    journal.push(JournalCstNode::EmptyLine);
+    save_open_block(data, sink, bytes);
+    sink.empty_line();
 }
 
 /// Save the current directives group or transaction, if any
 #[inline]
-fn save_open_block<'a>(
+fn save_open_block<'a, S: JournalSink<'a>>(
     data: &mut ParserTempData<'a>,
-    journal: &mut Vec<JournalCstNode<'a>>,
+    sink: &mut S,
     bytes: &'a [u8],
 ) {
     if !data.directives_group_nodes.is_empty() {
-        save_directives_group_nodes(data, journal);
+        save_directives_group_nodes(data, sink);
     } else if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
-        save_transaction(data, journal, bytes);
+        save_transaction(data, sink, bytes);
     }
 }
 
@@ -564,7 +714,7 @@ fn parse_inline_comment<'a>(
     any(test, feature = "tracing"),
     tracing::instrument(
         level = "trace",
-        skip(journal),
+        skip(sink),
         fields(
             line = %format!("{:?}", crate::tracing::Utf8Slice(line)),
             data = %{
@@ -575,11 +725,11 @@ fn parse_inline_comment<'a>(
         )
     )
 )]
-fn parse_single_line_comment_or_subdirective<'a>(
+fn parse_single_line_comment_or_subdirective<'a, S: JournalSink<'a>>(
     line: &'a [u8],
     lineno: usize,
     data: &mut ParserTempData<'a>,
-    journal: &mut Vec<JournalCstNode<'a>>,
+    sink: &mut S,
 ) -> Result<(), SyntaxError> {
     let mut is_subdirective = false;
     let mut comment_prefix = None;
@@ -625,7 +775,7 @@ fn parse_single_line_comment_or_subdirective<'a>(
             indent: (content_start - 1) as u16,
         };
         if data.directives_group_nodes.is_empty() {
-            journal.push(JournalCstNode::SingleLineComment(comment));
+            sink.single_line_comment(comment);
         } else if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
             data.transaction_entries
                 .push(TransactionNode::SingleLineComment(comment));
@@ -645,7 +795,7 @@ fn parse_single_line_comment_or_subdirective<'a>(
     any(test, feature = "tracing"),
     tracing::instrument(
         level = "trace",
-        skip(bytes, journal),
+        skip(bytes, sink),
         fields(
             data = %{
                 let multiline_comment_byte_start = data.multiline_comment_byte_start;
@@ -658,15 +808,15 @@ fn parse_single_line_comment_or_subdirective<'a>(
         )
     )
 )]
-fn save_multiline_comment<'a>(
+fn save_multiline_comment<'a, S: JournalSink<'a>>(
     data: &mut ParserTempData<'a>,
-    journal: &mut Vec<JournalCstNode<'a>>,
+    sink: &mut S,
     bytes: &'a [u8],
     ended: bool,
 ) {
     let content =
         ByteStr::from(&bytes[data.multiline_comment_byte_start..data.multiline_comment_byte_end]);
-    journal.push(JournalCstNode::MultilineComment { content, ended });
+    sink.multiline_comment(content, ended);
     data.multiline_comment_byte_start = 0;
     data.multiline_comment_byte_end = 0;
 }
@@ -675,7 +825,7 @@ fn save_multiline_comment<'a>(
     any(test, feature = "tracing"),
     tracing::instrument(
         level = "trace",
-        skip(journal),
+        skip(sink),
         fields(
             data = %{
                 let directives_count = data.directives_group_nodes.len();
@@ -688,14 +838,15 @@ fn save_multiline_comment<'a>(
         )
     )
 )]
-fn save_directives_group_nodes<'a>(
+fn save_directives_group_nodes<'a, S: JournalSink<'a>>(
     data: &mut ParserTempData<'a>,
-    journal: &mut Vec<JournalCstNode<'a>>,
+    sink: &mut S,
 ) {
-    journal.push(JournalCstNode::DirectivesGroup {
-        nodes: core::mem::take(&mut data.directives_group_nodes),
-        max_name_content_len: data.directives_group_max_name_content_len,
-    });
+    sink.directives_group(
+        &mut data.directives_group_nodes,
+        data.directives_group_max_name_content_len,
+    );
+    data.directives_group_nodes.clear();
     data.directives_group_max_name_content_len = 0;
 }
 
@@ -786,7 +937,7 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
         // properly setted so we need to set it here
         data.first_entry_indent = indent as u16;
     }
-    data.max_entry_name_len = data.max_entry_name_len.max(entry_name.chars_count() as u16);
+    let name_chars_count = entry_name.chars_count() as u16;
 
     let mut inside_entry_value = false;
     let mut comment = None;
@@ -832,80 +983,24 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
         }
     }
 
-    // let coln = entry_value.chars().count()
-    //     + entry_name.chars().count()
-    //     + indent + 1;
     let entry_value = &line[entry_value_start..entry_value_end];
-    data.entry_value_parser.reset();
-    let p = data.entry_value_parser.parse(entry_value);
+    let EntryValue {
+        amounts,
+        separators,
+    } = parse_entry_value(entry_value);
+    let entry = TransactionEntry {
+        name: entry_name,
+        amounts_chars_counts: core::array::from_fn(|k| amounts[k].chars_counts()),
+        amounts,
+        separators,
+        comment,
+        name_chars_count,
+    };
 
-    data.max_entry_value_first_part_before_decimals_len = data
-        .max_entry_value_first_part_before_decimals_len
-        .max(p.first_part_before_decimals.chars_count() as u16);
-    data.max_entry_value_first_part_after_decimals_len = data
-        .max_entry_value_first_part_after_decimals_len
-        .max(p.first_part_after_decimals.chars_count() as u16);
-
-    data.max_entry_value_first_separator_len = data
-        .max_entry_value_first_separator_len
-        .max(p.first_separator.len() as u16);
-
-    data.max_entry_value_second_part_before_decimals_len = data
-        .max_entry_value_second_part_before_decimals_len
-        .max(p.second_part_before_decimals.chars_count() as u16);
-    data.max_entry_value_second_part_after_decimals_len = data
-        .max_entry_value_second_part_after_decimals_len
-        .max(p.second_part_after_decimals.chars_count() as u16);
-
-    data.max_entry_value_second_separator_len = data
-        .max_entry_value_second_separator_len
-        .max(p.second_separator.len() as u16);
-
-    data.max_entry_value_third_part_before_decimals_len = data
-        .max_entry_value_third_part_before_decimals_len
-        .max(p.third_part_before_decimals.chars_count() as u16);
-    data.max_entry_value_third_part_after_decimals_len = data
-        .max_entry_value_third_part_after_decimals_len
-        .max(p.third_part_after_decimals.chars_count() as u16);
-
-    // Cache the character counts we just computed
-    let name_chars_count = entry_name.chars_count() as u16;
-    let value_first_part_before_decimals_chars_count =
-        p.first_part_before_decimals.chars_count() as u16;
-    let value_first_part_after_decimals_chars_count =
-        p.first_part_after_decimals.chars_count() as u16;
-    let value_second_part_before_decimals_chars_count =
-        p.second_part_before_decimals.chars_count() as u16;
-    let value_second_part_after_decimals_chars_count =
-        p.second_part_after_decimals.chars_count() as u16;
-    let value_third_part_before_decimals_chars_count =
-        p.third_part_before_decimals.chars_count() as u16;
-    let value_third_part_after_decimals_chars_count =
-        p.third_part_after_decimals.chars_count() as u16;
-
+    data.entry_widths.update(&entry);
     data.transaction_has_no_comment_entries = true;
     data.transaction_entries
-        .push(TransactionNode::TransactionEntry(Box::new(
-            TransactionEntry {
-                name: entry_name,
-                value_first_part_before_decimals: p.first_part_before_decimals,
-                value_first_part_after_decimals: p.first_part_after_decimals,
-                value_first_separator: p.first_separator,
-                value_second_part_before_decimals: p.second_part_before_decimals,
-                value_second_part_after_decimals: p.second_part_after_decimals,
-                value_second_separator: p.second_separator,
-                value_third_part_before_decimals: p.third_part_before_decimals,
-                value_third_part_after_decimals: p.third_part_after_decimals,
-                comment,
-                name_chars_count,
-                value_first_part_before_decimals_chars_count,
-                value_first_part_after_decimals_chars_count,
-                value_second_part_before_decimals_chars_count,
-                value_second_part_after_decimals_chars_count,
-                value_third_part_before_decimals_chars_count,
-                value_third_part_after_decimals_chars_count,
-            },
-        )));
+        .push(TransactionNode::TransactionEntry(entry));
 }
 
 #[cfg_attr(
@@ -957,7 +1052,7 @@ fn parse_transaction_title<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
     any(test, feature = "tracing"),
     tracing::instrument(
         level = "trace",
-        skip(bytes, journal),
+        skip(bytes, sink),
         fields(
             data = %{
                 let transaction_title_byte_start = data.transaction_title_byte_start;
@@ -972,47 +1067,25 @@ fn parse_transaction_title<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
         )
     )
 )]
-fn save_transaction<'a>(
+fn save_transaction<'a, S: JournalSink<'a>>(
     data: &mut ParserTempData<'a>,
-    journal: &mut Vec<JournalCstNode<'a>>,
+    sink: &mut S,
     bytes: &'a [u8],
 ) {
     let title =
         ByteStr::from(&bytes[data.transaction_title_byte_start..data.transaction_title_byte_end]);
-    journal.push(JournalCstNode::Transaction {
+    sink.transaction(
         title,
-        title_comment: data.transaction_title_comment.take(),
-        entries: core::mem::take(&mut data.transaction_entries),
-        first_entry_indent: data.first_entry_indent,
-        max_entry_name_len: data.max_entry_name_len,
-        max_entry_value_first_part_before_decimals_len: data
-            .max_entry_value_first_part_before_decimals_len,
-        max_entry_value_first_part_after_decimals_len: data
-            .max_entry_value_first_part_after_decimals_len,
-        max_entry_value_first_separator_len: data.max_entry_value_first_separator_len,
-        max_entry_value_second_part_before_decimals_len: data
-            .max_entry_value_second_part_before_decimals_len,
-        max_entry_value_second_part_after_decimals_len: data
-            .max_entry_value_second_part_after_decimals_len,
-        max_entry_value_second_separator_len: data.max_entry_value_second_separator_len,
-        max_entry_value_third_part_before_decimals_len: data
-            .max_entry_value_third_part_before_decimals_len,
-        max_entry_value_third_part_after_decimals_len: data
-            .max_entry_value_third_part_after_decimals_len,
-    });
+        data.transaction_title_comment.take(),
+        &mut data.transaction_entries,
+        data.first_entry_indent,
+        core::mem::take(&mut data.entry_widths),
+    );
+    data.transaction_entries.clear();
     data.transaction_title_byte_start = 0;
     data.transaction_title_byte_end = 0;
     data.transaction_has_no_comment_entries = false;
     data.first_entry_indent = 0;
-    data.max_entry_name_len = 0;
-    data.max_entry_value_first_part_before_decimals_len = 0;
-    data.max_entry_value_first_part_after_decimals_len = 0;
-    data.max_entry_value_first_separator_len = 0;
-    data.max_entry_value_second_part_before_decimals_len = 0;
-    data.max_entry_value_second_part_after_decimals_len = 0;
-    data.max_entry_value_second_separator_len = 0;
-    data.max_entry_value_third_part_before_decimals_len = 0;
-    data.max_entry_value_third_part_after_decimals_len = 0;
 }
 
 #[inline(always)]
@@ -1408,9 +1481,7 @@ unsafe fn maybe_start_with_directive(line: &[u8]) -> Option<&[u8]> {
     None
 }
 
-/// Entry value parser
-///
-/// This parser is used to parse the value of a transaction entry.
+/// Parts of an entry value
 ///
 /// A value can consist of one of the following:
 ///
@@ -1432,425 +1503,180 @@ unsafe fn maybe_start_with_directive(line: &[u8]) -> Option<&[u8]> {
 ///
 /// In order to format the transaction entries, we must extract each part of the value
 /// with their size in unit and decimal parts.
-#[derive(Default)]
-pub(crate) struct EntryValueParser {
-    // Using u16 for positions within entry value (max 65,535 chars - more than sufficient)
-    first_part_value_start: u16,
-    first_part_value_end: u16,
-    first_separator_start: u16,
-    first_separator_end: u16,
-    second_part_value_start: u16,
-    second_part_value_end: u16,
-    second_separator_start: u16,
-    second_separator_end: u16,
-    third_part_value_start: u16,
-    third_part_value_end: u16,
+pub(crate) struct EntryValue<'a> {
+    pub amounts: [EntryAmount<'a>; 3],
+    pub separators: [ByteStr<'a>; 2],
 }
 
-pub(crate) struct EntryValueParserReturn<'a> {
-    pub first_part_before_decimals: ByteStr<'a>,
-    pub first_part_after_decimals: ByteStr<'a>,
-    pub first_separator: ByteStr<'a>,
-    pub second_part_before_decimals: ByteStr<'a>,
-    pub second_part_after_decimals: ByteStr<'a>,
-    pub second_separator: ByteStr<'a>,
-    pub third_part_before_decimals: ByteStr<'a>,
-    pub third_part_after_decimals: ByteStr<'a>,
+/// Range of bytes of an entry value
+#[derive(Clone, Copy, Default)]
+struct Span {
+    start: usize,
+    end: usize,
 }
 
-#[derive(Debug)]
-enum EntryValueParserState {
-    FirstPartCommodityBefore,
-    FirstPartNumber,
-    FirstPartCommodityAfter,
-    FirstSeparator,
-    SecondPartCommodityBefore,
-    SecondPartNumber,
-    SecondPartCommodityAfter,
-    SecondSeparator,
-    ThirdPartCommodityBefore,
-    ThirdPartNumber,
-    ThirdPartCommodityAfter,
-}
-
-impl EntryValueParser {
-    /// Reset the parser state for reuse
-    #[inline]
-    fn reset(&mut self) {
-        *self = Self::default();
-    }
-
+impl Span {
     #[inline(always)]
-    fn is_number_char(c: u8) -> bool {
-        c.is_ascii_digit() || c == b'.' || c == b','
+    fn is_empty(self) -> bool {
+        self.start == self.end
     }
 
+    /// Extend the span until the byte at `index`, starting it there if empty
     #[inline(always)]
-    fn is_separator_char(c: u8) -> bool {
-        c == b'@' || c == b'*' || c == b'='
-    }
-
-    #[inline]
-    fn update_first_part_value(&mut self, end: usize) {
-        if self.first_part_value_start == 0 && self.first_part_value_end == 0 {
-            self.first_part_value_start = (end - 1) as u16;
+    fn extend_to(&mut self, index: usize) {
+        if self.is_empty() {
+            self.start = index;
         }
-        self.first_part_value_end = end as u16;
+        self.end = index + 1;
     }
 
-    #[inline]
-    fn is_first_part_value_empty(&self) -> bool {
-        self.first_part_value_start == 0 && self.first_part_value_end == 0
-    }
-
-    #[inline]
-    fn update_first_separator(&mut self, end: usize) {
-        if self.first_separator_start == 0 && self.first_separator_end == 0 {
-            self.first_separator_start = (end - 1) as u16;
+    /// Exclude trailing whitespace from the span
+    #[inline(always)]
+    fn trim_end(&mut self, value: &[u8]) {
+        while self.end > self.start && value[self.end - 1].is_ascii_whitespace() {
+            self.end -= 1;
         }
-        self.first_separator_end = end as u16;
     }
+}
 
-    #[inline]
-    fn update_second_part_value(&mut self, end: usize) {
-        if self.second_part_value_start == 0 && self.second_part_value_end == 0 {
-            self.second_part_value_start = (end - 1) as u16;
-        }
-        self.second_part_value_end = end as u16;
-    }
+/// What is being parsed of an entry value
+#[derive(Clone, Copy)]
+enum EntryValuePhase {
+    /// Commodity, sign or anything before the number of an amount
+    CommodityBefore,
+    /// Number of an amount
+    Number,
+    /// Commodity or anything after the number of an amount
+    CommodityAfter,
+    /// Separator after an amount (`@`, `@@`, `=`, `==`, `==*`...)
+    Separator,
+}
 
-    #[inline]
-    fn is_second_part_value_empty(&self) -> bool {
-        self.second_part_value_start == 0 && self.second_part_value_end == 0
-    }
+#[inline(always)]
+const fn is_number_char(c: u8) -> bool {
+    c.is_ascii_digit() || c == b'.' || c == b','
+}
 
-    #[inline]
-    fn update_second_separator(&mut self, end: usize) {
-        if self.second_separator_start == 0 && self.second_separator_end == 0 {
-            self.second_separator_start = (end - 1) as u16;
-        }
-        self.second_separator_end = end as u16;
-    }
+#[inline(always)]
+const fn is_separator_char(c: u8) -> bool {
+    c == b'@' || c == b'*' || c == b'='
+}
 
-    #[inline]
-    fn update_third_part_value(&mut self, end: usize) {
-        if self.third_part_value_start == 0 && self.third_part_value_end == 0 {
-            self.third_part_value_start = (end - 1) as u16;
-        }
-        self.third_part_value_end = end as u16;
-    }
+/// Split an entry value in up to three amounts, the separators between them,
+/// and each amount in the part before its decimals and the rest.
+pub(crate) fn parse_entry_value(value: &[u8]) -> EntryValue<'_> {
+    use EntryValuePhase::*;
 
-    /// Extend the third part of the value until the end of the value,
-    /// without trailing whitespace, so unexpected content is not lost
-    #[cold]
-    fn keep_rest_in_third_part_value(&mut self, value: &[u8], from: usize) {
-        if self.third_part_value_start == 0 && self.third_part_value_end == 0 {
-            self.third_part_value_start = from as u16;
-        }
-        let mut end = value.len();
-        while end > from && value[end - 1].is_ascii_whitespace() {
-            end -= 1;
-        }
-        self.third_part_value_end = self.third_part_value_end.max(end as u16);
-    }
+    let mut amounts = [Span::default(); 3];
+    let mut separators = [Span::default(); 2];
+    // index of the current amount, or of the next one in the `Separator` phase
+    let mut n = 0;
+    let mut phase = CommodityBefore;
+    let mut quoted = false;
+    let mut spaces_in_a_row = 0u32;
 
-    pub(crate) fn parse<'a>(&mut self, value: &'a [u8]) -> EntryValueParserReturn<'a> {
-        //let chars = value.chars();
-        let value_length = value.len();
-
-        use EntryValueParserState::*;
-        let mut state = FirstPartCommodityBefore;
-
-        let mut current_spaces_in_a_row = 0;
-        let mut current_commodity_is_quoted = false;
-
-        /*
-        let mut first_part_value = String::with_capacity(value_length);
-        let mut second_part_value = String::with_capacity(value_length);
-        let mut third_part_value = String::with_capacity(value_length);
-        */
-
-        let mut end = 0;
-        while end < value_length {
-            let c = value[end];
-            end += 1;
-            match state {
-                FirstPartCommodityBefore => {
-                    if c.is_ascii_whitespace() {
-                        current_spaces_in_a_row += 1;
-                        if current_commodity_is_quoted {
-                            self.update_first_part_value(end);
-                        } else if current_spaces_in_a_row > 1 {
-                            // no commodity
-                            state = FirstSeparator;
-                            current_spaces_in_a_row = 0;
-                            current_commodity_is_quoted = false;
-                        } else {
-                            // first space
-                            current_spaces_in_a_row = 1;
-                        }
-                    } else if Self::is_number_char(c) {
-                        self.update_first_part_value(end);
-                        state = FirstPartNumber;
-                        current_spaces_in_a_row = 0;
-                        current_commodity_is_quoted = false;
-                    } else if c == b'"' {
-                        self.update_first_part_value(end);
-                        if current_commodity_is_quoted {
-                            state = FirstPartNumber;
-                        }
-                        current_commodity_is_quoted = true;
-                    } else {
-                        self.update_first_part_value(end);
+    for (i, &c) in value.iter().enumerate() {
+        match phase {
+            CommodityBefore => {
+                if c.is_ascii_whitespace() {
+                    spaces_in_a_row += 1;
+                    if !quoted && spaces_in_a_row > 1 {
+                        // two whitespaces end an amount without number
+                        n += 1;
+                        phase = Separator;
                     }
-                }
-                FirstPartNumber => {
-                    if Self::is_number_char(c) {
-                        self.update_first_part_value(end);
-                    } else if c.is_ascii_whitespace() {
-                        if self.is_first_part_value_empty() {
-                            continue;
+                } else if is_number_char(c) {
+                    amounts[n].extend_to(i);
+                    phase = Number;
+                    quoted = false;
+                } else {
+                    amounts[n].extend_to(i);
+                    if c == b'"' {
+                        // the closing quote of a commodity starts the number
+                        if quoted {
+                            phase = Number;
                         }
-                        state = FirstPartCommodityAfter;
-                    } else if Self::is_separator_char(c) {
-                        self.update_first_separator(end);
-                        state = FirstSeparator;
-                    } else if c == b'"' {
-                        self.update_first_part_value(end);
-                        state = FirstPartCommodityAfter;
-                    } else {
-                        if c == b'"' {
-                            current_commodity_is_quoted = true;
-                        }
-                        self.update_first_part_value(end);
-                        state = FirstPartCommodityAfter;
-                        current_spaces_in_a_row = 0;
-                    }
-                }
-                FirstPartCommodityAfter => {
-                    if current_commodity_is_quoted {
-                        self.update_first_part_value(end);
-                        if c == b'"' {
-                            state = FirstSeparator;
-                            current_commodity_is_quoted = false;
-                        }
-                    } else if c.is_ascii_whitespace() {
-                        state = FirstSeparator;
-                        current_commodity_is_quoted = false;
-                    } else if Self::is_separator_char(c) {
-                        self.update_first_separator(end);
-                        state = FirstSeparator;
-                        current_commodity_is_quoted = false;
-                    } else if c == b'"' {
-                        self.update_first_part_value(end);
-                        current_commodity_is_quoted = true;
-                    } else {
-                        // really numbers are forbidden by hledger, but don't care
-                        self.update_first_part_value(end);
-                    }
-                }
-                FirstSeparator => {
-                    if Self::is_separator_char(c) {
-                        self.update_first_separator(end);
-                    } else if !c.is_ascii_whitespace() {
-                        self.update_second_part_value(end);
-                        state = SecondPartCommodityBefore;
-                        current_spaces_in_a_row = 0;
-                    }
-                }
-                SecondPartCommodityBefore => {
-                    if c.is_ascii_whitespace() {
-                        current_spaces_in_a_row += 1;
-                        if current_commodity_is_quoted || current_spaces_in_a_row < 2 {
-                            self.update_second_part_value(end);
-                        } else {
-                            // no commodity
-                            state = SecondSeparator;
-                            current_spaces_in_a_row = 0;
-                            current_commodity_is_quoted = false;
-                        }
-                    } else if Self::is_number_char(c) {
-                        self.update_second_part_value(end);
-                        state = SecondPartNumber;
-                        current_spaces_in_a_row = 0;
-                        current_commodity_is_quoted = false;
-                    } else if c == b'"' {
-                        self.update_second_part_value(end);
-                        if current_commodity_is_quoted {
-                            state = SecondPartNumber;
-                        }
-                        current_commodity_is_quoted = true;
-                    } else {
-                        self.update_second_part_value(end);
-                    }
-                }
-                SecondPartNumber => {
-                    if Self::is_number_char(c) {
-                        self.update_second_part_value(end);
-                    } else if c.is_ascii_whitespace() {
-                        if self.is_second_part_value_empty() {
-                            continue;
-                        }
-                        self.update_second_part_value(end);
-                        state = SecondPartCommodityAfter;
-                    } else if Self::is_separator_char(c) {
-                        self.update_second_separator(end);
-                        state = SecondSeparator;
-                        current_spaces_in_a_row = 0;
-                    } else {
-                        self.update_second_part_value(end);
-                        if c == b'"' {
-                            current_commodity_is_quoted = true;
-                        }
-                        state = SecondPartCommodityAfter;
-                        current_spaces_in_a_row = 0;
-                    }
-                }
-                SecondPartCommodityAfter => {
-                    if current_commodity_is_quoted {
-                        self.update_second_part_value(end);
-                        if c == b'"' {
-                            state = SecondSeparator;
-                            current_commodity_is_quoted = false;
-                        }
-                    } else if c.is_ascii_whitespace() {
-                        state = SecondSeparator;
-                        current_commodity_is_quoted = false;
-                    } else if Self::is_separator_char(c) {
-                        self.update_second_separator(end);
-                        state = SecondSeparator;
-                        current_commodity_is_quoted = false;
-                    } else if c == b'"' {
-                        self.update_second_part_value(end);
-                        current_commodity_is_quoted = true;
-                    } else {
-                        // really numbers are forbidden by hledger, but don't care
-                        self.update_second_part_value(end);
-                    }
-                }
-                SecondSeparator => {
-                    if Self::is_separator_char(c) {
-                        self.update_second_separator(end);
-                    } else if !c.is_ascii_whitespace() {
-                        self.update_third_part_value(end);
-                        state = ThirdPartCommodityBefore;
-                    }
-                }
-                ThirdPartCommodityBefore => {
-                    if c.is_ascii_whitespace() {
-                        if current_commodity_is_quoted {
-                            self.update_third_part_value(end);
-                        }
-                        current_spaces_in_a_row += 1;
-                        continue;
-                    }
-
-                    current_spaces_in_a_row = 0;
-
-                    if Self::is_number_char(c) {
-                        self.update_third_part_value(end);
-                        state = ThirdPartNumber;
-                    } else if Self::is_separator_char(c) {
-                        // a separator after the third part is not expected,
-                        // but its content must not be lost
-                        self.keep_rest_in_third_part_value(value, end - 1);
-                        break;
-                    } else if c == b'"' {
-                        self.update_third_part_value(end);
-                        if current_commodity_is_quoted {
-                            state = ThirdPartNumber;
-                        }
-                        current_commodity_is_quoted = true;
-                    } else {
-                        self.update_third_part_value(end);
-                    }
-                }
-                ThirdPartNumber => {
-                    if Self::is_number_char(c) {
-                        self.update_third_part_value(end);
-                    } else if c.is_ascii_whitespace() {
-                        state = ThirdPartCommodityAfter;
-                    } else if Self::is_separator_char(c) {
-                        self.keep_rest_in_third_part_value(value, end - 1);
-                        break;
-                    } else {
-                        self.update_third_part_value(end);
-                        if c == b'"' {
-                            current_commodity_is_quoted = true;
-                        }
-                        state = ThirdPartCommodityAfter;
-                    }
-                }
-                ThirdPartCommodityAfter => {
-                    if c.is_ascii_whitespace() {
-                        continue;
-                    }
-
-                    if Self::is_separator_char(c) {
-                        self.keep_rest_in_third_part_value(value, end - 1);
-                        break;
-                    }
-
-                    if current_commodity_is_quoted {
-                        self.update_third_part_value(end);
-                        if c == b'"' {
-                            self.keep_rest_in_third_part_value(value, end);
-                            break;
-                        }
-                    } else {
-                        self.update_third_part_value(end);
-                        if c == b'"' {
-                            current_commodity_is_quoted = true;
-                        }
+                        quoted = true;
                     }
                 }
             }
+            Number => {
+                if is_number_char(c) {
+                    amounts[n].extend_to(i);
+                } else if c.is_ascii_whitespace() {
+                    phase = CommodityAfter;
+                } else if is_separator_char(c) {
+                    separators[n].extend_to(i);
+                    n += 1;
+                    phase = Separator;
+                } else {
+                    amounts[n].extend_to(i);
+                    // only in the second amount a quote just after the
+                    // number opens a quoted commodity
+                    if c == b'"' && n == 1 {
+                        quoted = true;
+                    }
+                    phase = CommodityAfter;
+                }
+            }
+            CommodityAfter => {
+                if quoted {
+                    amounts[n].extend_to(i);
+                    if c == b'"' {
+                        n += 1;
+                        phase = Separator;
+                        quoted = false;
+                    }
+                } else if c.is_ascii_whitespace() {
+                    n += 1;
+                    phase = Separator;
+                } else if is_separator_char(c) {
+                    separators[n].extend_to(i);
+                    n += 1;
+                    phase = Separator;
+                } else {
+                    amounts[n].extend_to(i);
+                    if c == b'"' {
+                        quoted = true;
+                    }
+                }
+            }
+            Separator => {
+                if is_separator_char(c) {
+                    separators[n - 1].extend_to(i);
+                } else if !c.is_ascii_whitespace() {
+                    if n == 2 {
+                        // the last amount takes the rest of the value, so
+                        // unexpected content after it is not lost
+                        amounts[2] = Span {
+                            start: i,
+                            end: value.len(),
+                        };
+                        break;
+                    }
+                    // the first byte of the second amount is not classified
+                    amounts[n].extend_to(i);
+                    phase = CommodityBefore;
+                    spaces_in_a_row = 0;
+                }
+            }
         }
-        // trim trailing whitespace of each part
-        while self.first_part_value_end > self.first_part_value_start
-            && value[self.first_part_value_end as usize - 1].is_ascii_whitespace()
-        {
-            self.first_part_value_end -= 1;
-        }
-        while self.second_part_value_end > self.second_part_value_start
-            && value[self.second_part_value_end as usize - 1].is_ascii_whitespace()
-        {
-            self.second_part_value_end -= 1;
-        }
-        while self.third_part_value_end > self.third_part_value_start
-            && value[self.third_part_value_end as usize - 1].is_ascii_whitespace()
-        {
-            self.third_part_value_end -= 1;
-        }
+    }
 
-        let first_part_value =
-            &value[self.first_part_value_start as usize..self.first_part_value_end as usize];
-        let second_part_value =
-            &value[self.second_part_value_start as usize..self.second_part_value_end as usize];
-        let third_part_value =
-            &value[self.third_part_value_start as usize..self.third_part_value_end as usize];
+    for amount in &mut amounts {
+        amount.trim_end(value);
+    }
 
-        let (first_part_value_before_decimals, first_part_value_after_decimals) =
-            split_value_in_before_decimals_after_decimals(first_part_value);
-        let (second_part_value_before_decimals, second_part_value_after_decimals) =
-            split_value_in_before_decimals_after_decimals(second_part_value);
-        let (third_part_value_before_decimals, third_part_value_after_decimals) =
-            split_value_in_before_decimals_after_decimals(third_part_value);
-
-        EntryValueParserReturn {
-            first_part_before_decimals: ByteStr::from(first_part_value_before_decimals),
-            first_part_after_decimals: ByteStr::from(first_part_value_after_decimals),
-            first_separator: ByteStr::from(
-                &value[self.first_separator_start as usize..self.first_separator_end as usize],
-            ),
-            second_part_before_decimals: ByteStr::from(second_part_value_before_decimals),
-            second_part_after_decimals: ByteStr::from(second_part_value_after_decimals),
-            second_separator: ByteStr::from(
-                &value[self.second_separator_start as usize..self.second_separator_end as usize],
-            ),
-            third_part_before_decimals: ByteStr::from(third_part_value_before_decimals),
-            third_part_after_decimals: ByteStr::from(third_part_value_after_decimals),
-        }
+    EntryValue {
+        amounts: amounts.map(|span| {
+            let (before_decimals, after_decimals) =
+                split_value_in_before_decimals_after_decimals(&value[span.start..span.end]);
+            EntryAmount {
+                before_decimals: ByteStr::from(before_decimals),
+                after_decimals: ByteStr::from(after_decimals),
+            }
+        }),
+        separators: separators.map(|span| ByteStr::from(&value[span.start..span.end])),
     }
 }
 
@@ -1904,7 +1730,7 @@ fn split_value_in_before_decimals_after_decimals(value: &[u8]) -> (&[u8], &[u8])
 
 #[cfg(test)]
 mod test {
-    use super::{split_value_in_before_decimals_after_decimals, EntryValueParser};
+    use super::{parse_entry_value, split_value_in_before_decimals_after_decimals};
 
     #[test]
     fn test_split_value_in_before_decimals_after_decimals() {
@@ -1974,52 +1800,49 @@ mod test {
 
     #[test]
     fn test_entry_value_parser_stock_lot() {
-        let mut parser = EntryValueParser::default();
-        let p = parser.parse("0.0 AAAA  =  2.0 AAAA  @   $1.50".as_bytes());
+        let p = parse_entry_value("0.0 AAAA  =  2.0 AAAA  @   $1.50".as_bytes());
 
-        assert_eq!(p.first_part_before_decimals, "0".as_bytes().into());
-        assert_eq!(p.first_part_after_decimals, ".0 AAAA".as_bytes().into());
-        assert_eq!(p.first_separator, "=".as_bytes().into());
-        assert_eq!(p.second_part_before_decimals, "2".as_bytes().into());
-        assert_eq!(p.second_part_after_decimals, ".0 AAAA".as_bytes().into());
-        assert_eq!(p.second_separator, "@".as_bytes().into());
-        assert_eq!(p.third_part_before_decimals, "$1".as_bytes().into());
-        assert_eq!(p.third_part_after_decimals, ".50".as_bytes().into());
+        assert_eq!(p.amounts[0].before_decimals, "0".as_bytes().into());
+        assert_eq!(p.amounts[0].after_decimals, ".0 AAAA".as_bytes().into());
+        assert_eq!(p.separators[0], "=".as_bytes().into());
+        assert_eq!(p.amounts[1].before_decimals, "2".as_bytes().into());
+        assert_eq!(p.amounts[1].after_decimals, ".0 AAAA".as_bytes().into());
+        assert_eq!(p.separators[1], "@".as_bytes().into());
+        assert_eq!(p.amounts[2].before_decimals, "$1".as_bytes().into());
+        assert_eq!(p.amounts[2].after_decimals, ".50".as_bytes().into());
     }
 
     #[test]
     fn test_entry_value_parser_chocolate_balance() {
-        let mut parser = EntryValueParser::default();
-        let p = parser.parse(br#"0 "Chocolate Frogs"  =       3 "Chocolate Frogs""#);
+        let p = parse_entry_value(br#"0 "Chocolate Frogs"  =       3 "Chocolate Frogs""#);
 
-        assert_eq!(p.first_part_before_decimals, "0".as_bytes().into());
+        assert_eq!(p.amounts[0].before_decimals, "0".as_bytes().into());
         assert_eq!(
-            p.first_part_after_decimals,
+            p.amounts[0].after_decimals,
             " \"Chocolate Frogs\"".as_bytes().into()
         );
-        assert_eq!(p.first_separator, "=".as_bytes().into());
-        assert_eq!(p.second_part_before_decimals, "3".as_bytes().into());
+        assert_eq!(p.separators[0], "=".as_bytes().into());
+        assert_eq!(p.amounts[1].before_decimals, "3".as_bytes().into());
         assert_eq!(
-            p.second_part_after_decimals,
+            p.amounts[1].after_decimals,
             " \"Chocolate Frogs\"".as_bytes().into()
         );
-        assert_eq!(p.second_separator, "".as_bytes().into());
-        assert_eq!(p.third_part_before_decimals, "".as_bytes().into());
-        assert_eq!(p.third_part_after_decimals, "".as_bytes().into());
+        assert_eq!(p.separators[1], "".as_bytes().into());
+        assert_eq!(p.amounts[2].before_decimals, "".as_bytes().into());
+        assert_eq!(p.amounts[2].after_decimals, "".as_bytes().into());
     }
 
     #[test]
     fn test_entry_value_parser_third_part_with_extra_spaces() {
-        let mut parser = EntryValueParser::default();
-        let p = parser.parse(b"1 USD  @   $1.50   ");
+        let p = parse_entry_value(b"1 USD  @   $1.50   ");
 
-        assert_eq!(p.first_part_before_decimals, "1".as_bytes().into());
-        assert_eq!(p.first_part_after_decimals, " USD".as_bytes().into());
-        assert_eq!(p.first_separator, "@".as_bytes().into());
-        assert_eq!(p.second_part_before_decimals, "$1".as_bytes().into());
-        assert_eq!(p.second_part_after_decimals, ".50".as_bytes().into());
-        assert_eq!(p.second_separator, "".as_bytes().into());
-        assert_eq!(p.third_part_before_decimals, "".as_bytes().into());
-        assert_eq!(p.third_part_after_decimals, "".as_bytes().into());
+        assert_eq!(p.amounts[0].before_decimals, "1".as_bytes().into());
+        assert_eq!(p.amounts[0].after_decimals, " USD".as_bytes().into());
+        assert_eq!(p.separators[0], "@".as_bytes().into());
+        assert_eq!(p.amounts[1].before_decimals, "$1".as_bytes().into());
+        assert_eq!(p.amounts[1].after_decimals, ".50".as_bytes().into());
+        assert_eq!(p.separators[1], "".as_bytes().into());
+        assert_eq!(p.amounts[2].before_decimals, "".as_bytes().into());
+        assert_eq!(p.amounts[2].after_decimals, "".as_bytes().into());
     }
 }

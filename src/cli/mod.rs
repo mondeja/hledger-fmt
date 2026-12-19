@@ -74,23 +74,22 @@ pub fn run(cmd: clap::Command) -> i32 {
             }
         }
 
-        let parsed_or_err = crate::parser::parse_content(&content);
-        if let Err(e) = parsed_or_err {
-            if !something_printed {
-                something_printed = true;
-            } else {
-                eprintln!();
+        let buffer = match crate::format_journal_bytes(&content) {
+            Ok(buffer) => buffer,
+            Err(e) => {
+                if !something_printed {
+                    something_printed = true;
+                } else {
+                    eprintln!();
+                }
+                eprintln!(
+                    "{}",
+                    crate::parser::errors::build_error_context(&e, &content, &file)
+                );
+                exitcode = 1;
+                continue;
             }
-            eprintln!(
-                "{}",
-                crate::parser::errors::build_error_context(&e, &content, &file)
-            );
-            exitcode = 1;
-            continue;
-        }
-        let parsed = parsed_or_err.unwrap();
-        let format_opts = crate::FormatJournalOptions::new().with_estimated_length(content.len());
-        let buffer = crate::formatter::format_content_with_options(&parsed, &format_opts);
+        };
         if buffer == content {
             #[cfg(feature = "diff")]
             {
@@ -132,32 +131,34 @@ pub fn run(cmd: clap::Command) -> i32 {
                 eprintln!("{separator}\n{file}\n{separator}");
             }
 
-            let formatted = String::from_utf8_lossy(&buffer);
-
             #[cfg(not(feature = "diff"))]
-            {
-                #[allow(clippy::print_stdout)]
-                {
-                    print!("{formatted}");
-                }
-            }
+            write_stdout(&buffer);
 
             #[cfg(feature = "diff")]
             {
                 if no_diff {
-                    #[allow(clippy::print_stdout)]
-                    {
-                        print!("{formatted}");
-                    }
+                    write_stdout(&buffer);
                     continue;
                 }
 
-                print_diff(&content, &formatted);
+                print_diff(&content, &String::from_utf8_lossy(&buffer));
             }
         }
     }
 
     exitcode
+}
+
+/// Write the formatted content to STDOUT as is, without converting it to
+/// a string first
+fn write_stdout(content: &[u8]) {
+    use std::io::Write;
+
+    let mut stdout = std::io::stdout().lock();
+    if let Err(e) = stdout.write_all(content).and_then(|()| stdout.flush()) {
+        // same behaviour as `print!`
+        panic!("failed printing to stdout: {e}");
+    }
 }
 
 /// Print a colored diff between original and formatted content
@@ -302,7 +303,13 @@ fn gather_files_from_directory_and_subdirectories<'a>(
                 match maybe_entry {
                     Ok(entry) => {
                         let path = entry.path();
-                        if path.is_dir() {
+                        let (is_dir, is_file, is_symlink) = match entry.file_type() {
+                            Ok(file_type) if !file_type.is_symlink() => {
+                                (file_type.is_dir(), file_type.is_file(), false)
+                            }
+                            _ => (path.is_dir(), path.is_file(), path.is_symlink()),
+                        };
+                        if is_dir {
                             if gather_files_from_directory_and_subdirectories(
                                 &FilePathOrStdin::from(path),
                                 files,
@@ -311,7 +318,7 @@ fn gather_files_from_directory_and_subdirectories<'a>(
                             {
                                 error = true;
                             }
-                        } else if path.is_file() {
+                        } else if is_file {
                             let ext = path.extension();
                             if let Some(ext) = ext {
                                 if [journal, hledger, j].contains(&ext) {
@@ -324,7 +331,7 @@ fn gather_files_from_directory_and_subdirectories<'a>(
                                     }
                                 }
                             }
-                        } else if path.is_symlink() {
+                        } else if is_symlink {
                             eprintln!(
                                 "Path {path:?} is a symlink. Symbolic links are not supported."
                             );

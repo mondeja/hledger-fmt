@@ -96,10 +96,7 @@ pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-
 [[bench]]
 name = "parse"
 harness = false
-
-[[bench]]
-name = "format"
-harness = false
+required-features = ["bench"]
 
 [[bench]]
 name = "roundtrip"

@@ -2,37 +2,42 @@
 
 # Architecture Overview
 
-`hledger-fmt` follows a deliberately slim architecture: a CLI thin-layer feeds a
-library that performs a single-pass parse into a compact AST, and a formatter
-renders that AST back to aligned text. The implementation prefers borrowed
-byte-slices (`&[u8]`) to avoid copying, and caches character counts so the
-formatter can align output without walking strings repeatedly.
+`hledger-fmt` follows a deliberately slim architecture: a thin CLI feeds a
+library that parses the journal line by line and formats each block
+(transaction, group of directives, comment...) as soon as the parser completes
+it, without building the tree of the whole journal. The implementation prefers
+borrowed byte-slices (`&[u8]`) to avoid copying, caches character counts so the
+formatter can align output without walking strings repeatedly, and reuses the
+same vectors for every block, so formatting barely allocates memory besides the
+output buffer.
 
 ```
-CLI (src/main.rs)
+CLI (src/main.rs → src/cli/mod.rs)
     └─ Library API (src/lib.rs)
-         ├─ Parser (src/parser/mod.rs)
-         │     └─ Borrowed AST (JournalFile<'a>)
-         └─ Formatter (src/formatter/mod.rs)
-               └─ Rendered bytes / String
+         └─ Formatter (src/formatter/mod.rs): format_bytes
+               └─ Parser (src/parser/mod.rs): parse_into(bytes, sink)
+                     └─ JournalSink → FormatterSink writes each completed
+                        block into the output buffer
 ```
 
-## Object Graph
+## Parser
 
-### JournalFile Tree
+Entry point: `parse_into(bytes: &[u8], sink: &mut impl JournalSink) -> Result<(), SyntaxError>`.
 
-`JournalFile<'a> = Vec<JournalCstNode<'a>>`
+The parser passes the nodes of the journal, in order, to a `JournalSink` as
+soon as it completes each of them:
 
-Each `JournalCstNode` stores borrowed slices (`ByteStr<'a>`) into the original
-input. The tree mirrors the structure visible to the formatter:
+| Sink method           | Node                                                                 | Description                                                      |
+| --------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `empty_line`          | —                                                                    | blank line (including whitespace-only lines)                     |
+| `single_line_comment` | `IndentedComment`                                                    | top-level comment line (`# foo`, `; foo`)                        |
+| `multiline_comment`   | content, `ended`                                                     | `comment … end comment` block (`end comment` is optional at EOF) |
+| `directives_group`    | `DirectiveNode` list, `max_name_content_len`                         | consecutive directives                                           |
+| `transaction`         | title, title comment, `TransactionNode` list, entries indent, widths | full postings block                                              |
 
-| Node                                               | Description                                     | Children               |
-| -------------------------------------------------- | ----------------------------------------------- | ---------------------- |
-| `EmptyLine`                                        | blank line (including whitespace-only lines)    | —                      |
-| `MultilineComment { content }`                     | `comment … end comment` block                   | —                      |
-| `SingleLineComment`                                | top-level inline comment (`# foo`)              | —                      |
-| `DirectivesGroup { nodes, max_name_content_len }`  | consecutive directives separated by empty lines | `DirectiveNode` list   |
-| `Transaction { title, title_comment, entries, … }` | full postings block                             | `TransactionNode` list |
+The vectors of directives and transaction entries are lent to the sink, which
+can read them or take them. The parser empties them afterwards and reuses them
+for the next block.
 
 Supporting nodes:
 
@@ -41,8 +46,18 @@ Supporting nodes:
   - `Subdirective` – e.g. `subdirective foo`
   - `SingleLineComment`
 - `TransactionNode`
-  - `TransactionEntry` – postings with cached widths and optional comment
+  - `TransactionEntry` – stored inline (not boxed):
+    - `name` and its cached character count
+    - `amounts: [EntryAmount; 3]` – the amount, its cost and/or a balance
+      assertion, each split in the parts before and after its decimals
+    - `separators: [ByteStr; 2]` – separators between amounts (`@`, `=`...)
+    - `amounts_chars_counts` – cached character counts of each amount part,
+      kept together to avoid padding inside the amounts
+    - optional comment
   - `SingleLineComment`
+- `EntryWidths` – maximum widths of the entry names, amount parts and
+  separators of a transaction, widened as entries are parsed, used to align
+  them.
 
 All counts are stored as `u16` because the formatter only needs widths up to a
 few thousand characters.
@@ -51,67 +66,96 @@ few thousand characters.
 
 `ParserTempData` is a mutable scratchpad holding:
 
-- Accumulators for pending directive groups or transactions
-- Byte indices for multi-line comments
-- Cached maxima for alignment (entry name length, value segments)
-- A reusable `EntryValueParser`
+- The reusable vectors of the pending group of directives or transaction
+- Byte indices for the transaction title and multi-line comments
+- The `EntryWidths` of the pending transaction
 
 The parser never allocates new strings; it only stores ranges into the original
 byte buffer.
 
-## Parser Pipeline
+### Pipeline
 
-Entry point: `parse_content(bytes: &[u8]) -> Result<JournalFile<'a>, SyntaxError>`.
-
-1. Walk the input line-by-line using `memchr` to find `\n`.
-2. For each line, classify by first byte:
-   - blank / whitespace-only ⇒ `EmptyLine`
-   - `comment` / `end comment` ⇒ multi-line comment state machine
-   - `#` / `;` ⇒ `SingleLineComment`
-   - directive keyword ⇒ `parse_directive`
-   - otherwise ⇒ transaction title or entry
-3. `parse_directive` uses the lightweight `maybe_start_with_directive`
-   (tab/space tolerant) and records name/content/comment widths.
-4. Transactions accumulate into `ParserTempData::transaction_entries` until a
-   blank line or EOF flushes the transaction.
-5. `EntryValueParser` (state machine) slices a posting’s value into up to three
-   parts (`amount`, `=`, `@`) without allocations.
+1. Walk the input line by line using `memchr` to find `\n`. Carriage returns at
+   the end of lines are part of the line ending (CRLF) or whitespace.
+2. Classify each line:
+   - inside a `comment` block ⇒ content of the block until `end comment`
+   - blank / whitespace-only ⇒ empty line
+   - indented ⇒ transaction entry, or comment / subdirective outside
+     transactions
+   - `#` / `;` ⇒ single line comment
+   - directive keyword (`maybe_start_with_directive`) ⇒ `parse_directive`
+   - `comment` ⇒ starts a multi-line comment block
+   - otherwise ⇒ transaction title
+3. A group of directives or a transaction ends at a blank line, at a
+   non-indented line that starts another block (directive, transaction or
+   comment block) or at the end of the file, and is passed to the sink.
+4. `parse_transaction_entry` splits an entry line into its indentation (a tab
+   counts as 4 columns), name, value and comment. As in hledger, the name ends
+   at two or more consecutive spaces or tabs; a single tab is not a separator.
+5. `parse_entry_value` splits the value into up to three amounts and two
+   separators with a phase machine (commodity before, number, commodity after,
+   separator). The third amount takes the rest of the value, so unexpected
+   content is never lost. `split_value_in_before_decimals_after_decimals`
+   splits each amount by its decimals.
 
 Error handling is incremental: the parser reports the first syntax issue with
-line/column metadata (`errors::SyntaxError`).
+line/column metadata (`errors::SyntaxError`), and the partially formatted
+output is discarded.
 
-## Formatter Pipeline
+## Formatter
 
-`format_content_with_options(nodes, opts)` traverses the AST:
+`format_bytes(content, opts) -> Result<Vec<u8>, SyntaxError>`:
 
-1. Pre-allocate a buffer using the caller’s estimated length.
-2. Match each `JournalCstNode`:
-   - Comments render directly with stored indent/prefix.
-   - Directive groups compute padding using cached char counts and
-     `max_name_content_len`.
-   - Transactions align postings using the maxima cached in the parser.
-3. `spaces::extend` provides fast padding via pre-built space slabs.
+1. Pre-allocate the output buffer with the length of the input.
+2. Run `parse_into` with a `FormatterSink`, which writes each block as soon as
+   the parser completes it:
+   - `format_single_line_comment` / `format_multiline_comment` render comments
+     with their stored indent and prefix.
+   - `format_directives_group` computes padding using cached character counts
+     and `max_name_content_len`.
+   - `format_transaction` aligns postings with the `EntryWidths` of the
+     transaction; `extend_entry` writes each amount part aligned by its
+     decimals, and the comments are aligned after the widest last amount.
+3. `push_spaces` writes padding with `Vec::resize`.
 
 Because the parser provided character counts (UTF-8 aware), the formatter never
 re-scans slices to compute display widths.
 
 ## Supporting Components
 
-- **CLI (`src/main.rs`)** – wraps the library, handles input discovery,
-  diffing, and exit codes.
+- **CLI (`src/cli/mod.rs`, run by `src/main.rs`)** – wraps the library,
+  handles input discovery (walking directories with the entry types of the
+  directory listing), diffing, writing the formatted output as bytes and exit
+  codes.
 - **Library facade (`src/lib.rs`)** – exposes `format_journal`,
-  `format_journal_bytes`, `format_content_with_options`, etc., for both CLI and
-  embedding.
+  `format_journal_with_options`, `format_journal_bytes` and
+  `format_journal_bytes_with_options`. The functions returning a `String` don't
+  validate the formatted bytes as UTF-8 again in release builds, as the
+  formatter only writes slices of the valid UTF-8 input cut next to ASCII bytes
+  and ASCII bytes.
+- **`bench` feature** – exposes `parse_journal_bytes`, which parses with a sink
+  that discards the nodes, to benchmark the parser alone.
 - **Tests**
-  - Unit tests live alongside parser/formatter logic.
-  - Integration tests in `tests/` exercise CLI behaviors.
+  - Unit tests live alongside parser/formatter logic. In tests, `parse_content`
+    collects the nodes into a `JournalFile` (`Vec<JournalCstNode>`), and the
+    formatter tests check that formatting that tree and formatting while
+    parsing give the same output.
+  - `corpus_formatting_invariants` checks that formatting the corpus files is
+    idempotent and only changes whitespace.
+  - CLI tests in `src/cli/tests.rs`, and documentation tests in the `tests/`
+    crate.
+- **Fuzzing (`fuzz/`)** – `fuzz_parse`, `fuzz_format`, `fuzz_roundtrip` and
+  `fuzz_invariants`, which checks that formatting is idempotent and only
+  changes whitespace.
 
 ## Implementation Notes
 
-- The entire AST borrows from the original buffer, so the input must outlive the
-  `JournalFile`. This keeps parsing allocation-free aside from vector growth.
-- Unsafe code (`get_unchecked`) is confined to hot loops where bounds are
-  statically guaranteed (e.g. directive keyword matching).
+- The nodes borrow from the original buffer, so the input must outlive them.
+  Reusing the vectors of each block keeps formatting allocation-free aside from
+  the output buffer and the growth of those vectors.
+- Unsafe code is confined to hot paths where the invariants are guaranteed:
+  `get_unchecked` in line splitting and directive keyword matching, and
+  `String::from_utf8_unchecked` for the formatted output of `&str` inputs.
 - Character counts rely on `ByteStr::chars_count` (SIMD-friendly) to remain
   locale-agnostic.
 - Formatting alignment assumes monospace output; cached counts handle multi-byte
