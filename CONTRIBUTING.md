@@ -26,10 +26,10 @@ export HLEDGER_FMT_BENCH_FILES="basic.journal"
 
 # Profile just parsing
 ./scripts/profile.sh parse
-
-# Profile just formatting
-./scripts/profile.sh format
 ```
+
+Formatting happens while parsing, so it is profiled as part of the combined
+operation.
 
 This generates flamegraphs showing where CPU time is spent.
 
@@ -57,6 +57,9 @@ cargo +nightly fuzz run fuzz_format
 
 # Fuzz the roundtrip (parse -> format -> parse)
 cargo +nightly fuzz run fuzz_roundtrip
+
+# Fuzz the formatting invariants (idempotence, only whitespace changes)
+cargo +nightly fuzz run fuzz_invariants
 ```
 
 Run with a time limit:

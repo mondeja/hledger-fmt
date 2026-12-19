@@ -366,7 +366,7 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
         // even when using skip(bytes)
         let _span = tracing::span!(
             tracing::Level::TRACE,
-            "parse_content",
+            "parse_into",
             bytes = format!("{}", crate::tracing::Utf8Slice(bytes))
         )
         .entered();
@@ -409,7 +409,7 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
         {
             let _span = tracing::span!(
                 tracing::Level::TRACE,
-                "parse_content(line)",
+                "parse_into(line)",
                 line = format!("{}", crate::tracing::Utf8Slice(line)),
                 lineno,
                 inside_multiline_comment,
@@ -465,7 +465,7 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
             {
                 let _span = tracing::span!(
                     tracing::Level::TRACE,
-                    "parse_content(single line comment)",
+                    "parse_into(single line comment)",
                     "line[0]" = format!("{}", first_byte as char),
                 )
                 .entered();
