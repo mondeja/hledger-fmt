@@ -13,7 +13,6 @@
   string first.
 - Don't validate again as UTF-8 the strings returned by `format_journal` and
   `format_journal_with_options` in release builds.
-- Count the characters of each part of the transaction entries only once.
 - Don't count the characters of transaction entries whose name and value are
   ASCII, taking their lengths instead.
 - Print diffs about 2.5 times faster, writing their lines to STDERR through a
@@ -32,8 +31,6 @@
   fast, writing their lines without colors instead of removing them after. The
   control characters of the journals are kept in these diffs, as in the ones
   with colors.
-- The `bench` feature exposes `parse_journal_bytes` to benchmark the parser,
-  instead of `parse_content` and `format_parsed_journal`.
 
 ## 2026-12-19 - [0.3.10]
 
