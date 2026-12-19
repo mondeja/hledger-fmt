@@ -132,32 +132,34 @@ pub fn run(cmd: clap::Command) -> i32 {
                 eprintln!("{separator}\n{file}\n{separator}");
             }
 
-            let formatted = String::from_utf8_lossy(&buffer);
-
             #[cfg(not(feature = "diff"))]
-            {
-                #[allow(clippy::print_stdout)]
-                {
-                    print!("{formatted}");
-                }
-            }
+            write_stdout(&buffer);
 
             #[cfg(feature = "diff")]
             {
                 if no_diff {
-                    #[allow(clippy::print_stdout)]
-                    {
-                        print!("{formatted}");
-                    }
+                    write_stdout(&buffer);
                     continue;
                 }
 
-                print_diff(&content, &formatted);
+                print_diff(&content, &String::from_utf8_lossy(&buffer));
             }
         }
     }
 
     exitcode
+}
+
+/// Write the formatted content to STDOUT as is, without converting it to
+/// a string first
+fn write_stdout(content: &[u8]) {
+    use std::io::Write;
+
+    let mut stdout = std::io::stdout().lock();
+    if let Err(e) = stdout.write_all(content).and_then(|()| stdout.flush()) {
+        // same behaviour as `print!`
+        panic!("failed printing to stdout: {e}");
+    }
 }
 
 /// Print a colored diff between original and formatted content
