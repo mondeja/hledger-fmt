@@ -33,11 +33,7 @@ pub use parser::errors::SyntaxError;
 #[inline]
 pub fn format_journal(content: &str) -> Result<String, SyntaxError> {
     let buffer = format_journal_bytes(content.as_bytes())?;
-    // SAFETY: The formatter only outputs valid UTF-8 since it only writes:
-    // 1. Slices from the valid UTF-8 input
-    // 2. ASCII characters (spaces, newlines, comment prefixes)
-    let formatted = String::from_utf8(buffer).expect("formatter should only produce valid UTF-8");
-    Ok(formatted)
+    Ok(formatted_bytes_into_string(buffer))
 }
 
 /// Format an hledger journal string file content as a String with specified options.
@@ -49,12 +45,26 @@ pub fn format_journal_with_options(
     let parsed: Vec<parser::JournalCstNode<'_>> = parser::parse_content(content.as_bytes())?;
     let merged_options = options.with_estimated_length(content.len());
     let formatted_bytes = formatter::format_content_with_options(&parsed, &merged_options);
-    // SAFETY: The formatter only outputs valid UTF-8 since it only writes:
-    // 1. Slices from the valid UTF-8 input
-    // 2. ASCII characters (spaces, newlines, comment prefixes)
-    let formatted =
-        String::from_utf8(formatted_bytes).expect("formatter should only produce valid UTF-8");
-    Ok(formatted)
+    Ok(formatted_bytes_into_string(formatted_bytes))
+}
+
+/// Convert the output of formatting valid UTF-8 content into a string,
+/// without validating it again in release builds.
+#[inline]
+fn formatted_bytes_into_string(formatted: Vec<u8>) -> String {
+    debug_assert!(
+        core::str::from_utf8(&formatted).is_ok(),
+        "formatter should only produce valid UTF-8"
+    );
+    // SAFETY: the formatted content is valid UTF-8 when the input is, as the
+    // formatter only writes:
+    // 1. Slices of the input, which the parser only cuts next to ASCII bytes
+    //    (newlines, whitespaces, comment prefixes, digits, separators...), at
+    //    the start or at the end of the input. ASCII bytes are never part of
+    //    multibyte characters, so these cuts are at character boundaries.
+    // 2. ASCII bytes (spaces, newlines, comment prefixes, `comment` and
+    //    `end comment` keywords).
+    unsafe { String::from_utf8_unchecked(formatted) }
 }
 
 /// Format an hledger journal file content as bytes.
