@@ -1,6 +1,6 @@
 [package]
 name = "hledger-fmt"
-version = "0.3.9"
+version = "0.3.10"
 rust-version = "1.74.1"
 edition = "2021"
 description = "An opinionated hledger's journal files formatter."
@@ -37,7 +37,7 @@ memchr = "2"
 
 [build-dependencies]
 clap = { workspace = true, optional = true }
-clap_mangen = { version = "^0.2", optional = true }
+clap_mangen = { version = "^0.3", optional = true }
 
 [features]
 default = ["color", "auto-color", "diff", "cli", "std"]
@@ -57,10 +57,14 @@ tracing = [
 
 [profile.release]
 strip = true
-opt-level = "z" # optimize for size
+opt-level = 3 # optimize for speed
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[profile.release-small]
+inherits = "release"
+opt-level = "z" # optimize for size
 
 [workspace]
 members = [".", "tests", "crates/bench_helpers"]
@@ -72,10 +76,10 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 tracing-appender = "0.2"
 
 [dev-dependencies]
-ctor = "0.6"
+ctor = "1"
 assert_cmd = "2"
 tempfile = "3"
-criterion = { version = "0.7", default-features = false, features = [
+criterion = { version = "0.8", default-features = false, features = [
   "cargo_bench_support"
 ] }
 tracing = { workspace = true }

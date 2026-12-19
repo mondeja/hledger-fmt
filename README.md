@@ -20,6 +20,9 @@ See [how hledger-fmt formats files].
 
 Download standalone pre-built binaries from [releases page].
 
+Binaries are optimized for speed. Binaries suffixed with `-small` are
+optimized for size and, except on MacOS, compressed with [UPX].
+
 ### Cargo binaries
 
 Install from pre-built binaries using [cargo-binstall]:
@@ -36,6 +39,12 @@ Build from source using [cargo]:
 cargo install hledger-fmt
 ```
 
+To build a binary optimized for size:
+
+```sh
+cargo install hledger-fmt --profile release-small
+```
+
 ### pre-commit
 
 Use it with [pre-commit] by adding the hook to your _.pre-commit-config.yaml_:
@@ -43,7 +52,7 @@ Use it with [pre-commit] by adding the hook to your _.pre-commit-config.yaml_:
 ```yaml
 repos:
   - repo: https://github.com/mondeja/hledger-fmt
-    rev: v0.3.9
+    rev: v0.3.10
     hooks:
       # id: hledger-fmt       # Use this id to format files in place
       - id: hledger-fmt-check # Use this id to check files without formatting
@@ -192,5 +201,6 @@ feature adds support for reading these variables at runtime.
 [hledger]: https://hledger.org
 [cargo]: https://doc.rust-lang.org/cargo/
 [releases page]: https://github.com/mondeja/hledger-fmt/releases
+[UPX]: https://upx.github.io
 [pre-commit]: https://pre-commit.com
 [Custom Local Formatters]: https://marketplace.visualstudio.com/items?itemName=jkillian.custom-local-formatters

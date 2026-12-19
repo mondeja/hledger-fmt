@@ -34,3 +34,9 @@ name = "fuzz_roundtrip"
 path = "fuzz_targets/fuzz_roundtrip.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "fuzz_invariants"
+path = "fuzz_targets/fuzz_invariants.rs"
+test = false
+doc = false

@@ -21,6 +21,9 @@ pub enum JournalCstNode<'a> {
     MultilineComment {
         /// The comment content
         content: ByteStr<'a>,
+        /// If the comment is ended by `end comment`, which is optional
+        /// for multiline comments at the end of the file
+        ended: bool,
     },
 
     SingleLineComment(IndentedComment<'a>),
@@ -228,22 +231,22 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
     while byteno < bytes_length {
         let newline_pos = memchr::memchr(b'\n', &bytes[byteno..]);
 
-        let (line_end_including_newline, line_end) = match newline_pos {
-            Some(pos) => {
-                let end_with_newline = byteno + pos + 1;
-                let end_without_newline =
-                    if pos > 0 && *unsafe { bytes.get_unchecked(byteno + pos - 1) } == b'\r' {
-                        byteno + pos - 1 // CRLF
-                    } else {
-                        byteno + pos // LF
-                    };
-                (end_with_newline, end_without_newline)
-            }
-            None => (bytes_length, bytes_length), // last line without newline
+        let line_end_including_newline = match newline_pos {
+            Some(pos) => byteno + pos + 1,
+            None => bytes_length, // last line without newline
         };
+        // carriage returns at the end of lines are part of the line ending
+        // (CRLF) or whitespace for hledger, so they are not part of the line
+        let mut line_end = match newline_pos {
+            Some(pos) => byteno + pos,
+            None => bytes_length,
+        };
+        while line_end > byteno && *unsafe { bytes.get_unchecked(line_end - 1) } == b'\r' {
+            line_end -= 1;
+        }
 
-        if line_end == byteno {
-            // empty line
+        if line_end == byteno && !inside_multiline_comment {
+            // empty line (inside multiline comments is part of their content)
             process_empty_line(&mut journal, &mut data, bytes);
             byteno = line_end_including_newline;
             lineno += 1;
@@ -266,7 +269,7 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
 
         if inside_multiline_comment {
             if line == b"end comment" {
-                save_multiline_comment(&mut data, &mut journal, bytes);
+                save_multiline_comment(&mut data, &mut journal, bytes, true);
                 inside_multiline_comment = false;
             } else {
                 if data.multiline_comment_byte_start == 0 {
@@ -341,18 +344,26 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
                     .push(DirectiveNode::SingleLineComment(comment));
             }
         } else if let Some(name) = unsafe { maybe_start_with_directive(line) } {
+            // a directive ends the current transaction
+            if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
+                save_transaction(&mut data, &mut journal, bytes);
+            }
             parse_directive(name, line, &mut data);
         } else if line != b"comment" {
             // starts transaction
 
-            // if we are in a current transaction, save it adding a newline
             if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
+                // if we are in a current transaction, save it adding a newline
                 process_empty_line(&mut journal, &mut data, bytes);
+            } else if !data.directives_group_nodes.is_empty() {
+                save_directives_group_nodes(&mut data, &mut journal);
             }
 
             data.transaction_title_byte_start = byteno;
             parse_transaction_title(line, &mut data);
         } else {
+            // a multiline comment ends the current directives group or transaction
+            save_open_block(&mut data, &mut journal, bytes);
             inside_multiline_comment = true;
         }
 
@@ -360,13 +371,14 @@ pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::Syn
         lineno += 1;
     }
 
-    // Hledger v1.40 traits not ended multiline comments as a multiline comment
+    // Hledger treats not ended multiline comments at the end of the file as
+    // multiline comments, so `end comment` is optional there
     if inside_multiline_comment {
         if data.multiline_comment_byte_start != 0 && data.multiline_comment_byte_end == 0 {
             data.multiline_comment_byte_end = byteno;
         }
 
-        save_multiline_comment(&mut data, &mut journal, bytes);
+        save_multiline_comment(&mut data, &mut journal, bytes, false);
     } else if !data.directives_group_nodes.is_empty() {
         save_directives_group_nodes(&mut data, &mut journal);
     } else if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
@@ -400,12 +412,22 @@ fn process_empty_line<'a>(
     data: &mut ParserTempData<'a>,
     bytes: &'a [u8],
 ) {
+    save_open_block(data, journal, bytes);
+    journal.push(JournalCstNode::EmptyLine);
+}
+
+/// Save the current directives group or transaction, if any
+#[inline]
+fn save_open_block<'a>(
+    data: &mut ParserTempData<'a>,
+    journal: &mut Vec<JournalCstNode<'a>>,
+    bytes: &'a [u8],
+) {
     if !data.directives_group_nodes.is_empty() {
         save_directives_group_nodes(data, journal);
     } else if data.transaction_title_byte_start != 0 || data.transaction_title_byte_end != 0 {
         save_transaction(data, journal, bytes);
     }
-    journal.push(JournalCstNode::EmptyLine);
 }
 
 #[cfg_attr(
@@ -640,10 +662,11 @@ fn save_multiline_comment<'a>(
     data: &mut ParserTempData<'a>,
     journal: &mut Vec<JournalCstNode<'a>>,
     bytes: &'a [u8],
+    ended: bool,
 ) {
     let content =
         ByteStr::from(&bytes[data.multiline_comment_byte_start..data.multiline_comment_byte_end]);
-    journal.push(JournalCstNode::MultilineComment { content });
+    journal.push(JournalCstNode::MultilineComment { content, ended });
     data.multiline_comment_byte_start = 0;
     data.multiline_comment_byte_end = 0;
 }
@@ -696,98 +719,64 @@ fn save_directives_group_nodes<'a>(
     )
 )]
 fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
-    let first_byte = unsafe { *line.get_unchecked(0) };
-    let at_indent = first_byte != b'\t';
-    let mut indent = if at_indent { 0 } else { 4 };
-    let mut entry_name_start = 0;
-    let mut entry_name_end = 0;
-    let mut prev_was_whitespace = first_byte.is_ascii_whitespace();
-
     let line_length = line.len();
-    let start = 0;
-    let mut end = start;
-    if at_indent {
-        while end < line_length {
-            let c = line[end];
-            end += 1;
-            if c == b'\t' {
-                indent += 4;
-            } else if c.is_ascii_whitespace() {
-                indent += 1;
-            } else if c == b';' || c == b'#' {
-                // transaction entry with empty value
-                let maybe_comment = parse_inline_comment(
-                    line,
-                    line_length,
-                    end,
-                    Some(if c == b'#' {
-                        CommentPrefix::Hash
-                    } else {
-                        CommentPrefix::Semicolon
-                    }),
-                );
-                if let Some(comment) = maybe_comment {
-                    // if the first comment is indented with >=2 and first entry indent
-                    // is not setted, set it
-                    //
-                    // this is needed for transactions without entries, only comments
-                    if indent >= 2 && data.first_entry_indent == 0 {
-                        data.first_entry_indent = indent as u16;
-                    }
-                    data.transaction_entries
-                        .push(TransactionNode::SingleLineComment(IndentedComment {
-                            content: comment.content,
-                            prefix: comment.prefix,
-                            indent: indent as u16,
-                        }));
-                    return; // is comment only
-                }
-                break;
-            } else {
-                entry_name_start = end - 1;
-                entry_name_end = entry_name_start;
-                prev_was_whitespace = false;
-                break;
-            }
-        }
-    } else {
-        end += 1; // skip first tab
-    }
 
+    // indentation: a tab counts as 4 columns and any other whitespace as 1
+    let mut indent: usize = 0;
+    let mut end = 0;
     while end < line_length {
         let c = line[end];
-        end += 1;
         if c == b'\t' {
-            break;
+            indent += 4;
         } else if c.is_ascii_whitespace() {
-            if prev_was_whitespace {
-                entry_name_end = entry_name_end.saturating_sub(1);
-                break;
-            }
-            prev_was_whitespace = true;
+            indent += 1;
         } else {
-            prev_was_whitespace = false;
-            if c == b';' && entry_name_end == 0 {
-                // inside comment in transactions group
-                let maybe_comment =
-                    parse_inline_comment(line, line_length, end, Some(CommentPrefix::Semicolon));
-                if let Some(comment) = maybe_comment {
-                    data.transaction_entries
-                        .push(TransactionNode::SingleLineComment(IndentedComment {
-                            content: comment.content,
-                            prefix: comment.prefix,
-                            indent: indent as u16,
-                        }));
-                    return; // is comment only
-                }
-                break;
-            }
+            break;
         }
-        entry_name_end = end;
+        end += 1;
     }
 
-    // Ensure entry_name_end is not less than entry_name_start to avoid panic
-    let entry_name_end = entry_name_end.max(entry_name_start);
+    // the caller guarantees that the line is not whitespace only
+    let Some(&first_char) = line.get(end) else {
+        return;
+    };
+
+    if first_char == b';' || first_char == b'#' {
+        // comment line inside the transaction
+        //
+        // if the first comment is indented with >=2 and first entry indent
+        // is not setted, set it
+        //
+        // this is needed for transactions without entries, only comments
+        if indent >= 2 && data.first_entry_indent == 0 {
+            data.first_entry_indent = indent as u16;
+        }
+        data.transaction_entries
+            .push(TransactionNode::SingleLineComment(IndentedComment {
+                content: ByteStr::from(&line[end + 1..]),
+                prefix: CommentPrefix::from_byte(first_char),
+                indent: indent as u16,
+            }));
+        return;
+    }
+
+    // the entry name ends at two or more consecutive whitespaces (spaces or
+    // tabs) or at the end of the line, a single tab is not a separator
+    let entry_name_start = end;
+    while end < line_length {
+        if line[end].is_ascii_whitespace()
+            && end + 1 < line_length
+            && line[end + 1].is_ascii_whitespace()
+        {
+            break;
+        }
+        end += 1;
+    }
+    let mut entry_name_end = end;
+    while entry_name_end > entry_name_start && line[entry_name_end - 1].is_ascii_whitespace() {
+        entry_name_end -= 1;
+    }
+
     let entry_name = ByteStr::from(&line[entry_name_start..entry_name_end]);
 
     if data.first_entry_indent == 0 {
@@ -824,7 +813,7 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
             } else if !c.is_ascii_whitespace() {
                 inside_entry_value = true;
                 entry_value_start = end - 1;
-                entry_value_end = entry_value_start;
+                entry_value_end = end;
             }
         } else if c == b';' || c == b'#' {
             comment = parse_inline_comment(
@@ -1551,6 +1540,20 @@ impl EntryValueParser {
         self.third_part_value_end = end as u16;
     }
 
+    /// Extend the third part of the value until the end of the value,
+    /// without trailing whitespace, so unexpected content is not lost
+    #[cold]
+    fn keep_rest_in_third_part_value(&mut self, value: &[u8], from: usize) {
+        if self.third_part_value_start == 0 && self.third_part_value_end == 0 {
+            self.third_part_value_start = from as u16;
+        }
+        let mut end = value.len();
+        while end > from && value[end - 1].is_ascii_whitespace() {
+            end -= 1;
+        }
+        self.third_part_value_end = self.third_part_value_end.max(end as u16);
+    }
+
     pub(crate) fn parse<'a>(&mut self, value: &'a [u8]) -> EntryValueParserReturn<'a> {
         //let chars = value.chars();
         let value_length = value.len();
@@ -1748,7 +1751,9 @@ impl EntryValueParser {
                         self.update_third_part_value(end);
                         state = ThirdPartNumber;
                     } else if Self::is_separator_char(c) {
-                        // treat separator after third part as terminator
+                        // a separator after the third part is not expected,
+                        // but its content must not be lost
+                        self.keep_rest_in_third_part_value(value, end - 1);
                         break;
                     } else if c == b'"' {
                         self.update_third_part_value(end);
@@ -1766,6 +1771,7 @@ impl EntryValueParser {
                     } else if c.is_ascii_whitespace() {
                         state = ThirdPartCommodityAfter;
                     } else if Self::is_separator_char(c) {
+                        self.keep_rest_in_third_part_value(value, end - 1);
                         break;
                     } else {
                         self.update_third_part_value(end);
@@ -1781,12 +1787,14 @@ impl EntryValueParser {
                     }
 
                     if Self::is_separator_char(c) {
+                        self.keep_rest_in_third_part_value(value, end - 1);
                         break;
                     }
 
                     if current_commodity_is_quoted {
                         self.update_third_part_value(end);
                         if c == b'"' {
+                            self.keep_rest_in_third_part_value(value, end);
                             break;
                         }
                     } else {
@@ -1798,14 +1806,20 @@ impl EntryValueParser {
                 }
             }
         }
-        if self.first_part_value_end > 0 && value[self.first_part_value_end as usize - 1] == b' ' {
+        // trim trailing whitespace of each part
+        while self.first_part_value_end > self.first_part_value_start
+            && value[self.first_part_value_end as usize - 1].is_ascii_whitespace()
+        {
             self.first_part_value_end -= 1;
         }
-        if self.second_part_value_end > 0 && value[self.second_part_value_end as usize - 1] == b' '
+        while self.second_part_value_end > self.second_part_value_start
+            && value[self.second_part_value_end as usize - 1].is_ascii_whitespace()
         {
             self.second_part_value_end -= 1;
         }
-        if self.third_part_value_end > 0 && value[self.third_part_value_end as usize - 1] == b' ' {
+        while self.third_part_value_end > self.third_part_value_start
+            && value[self.third_part_value_end as usize - 1].is_ascii_whitespace()
+        {
             self.third_part_value_end -= 1;
         }
 

@@ -60,6 +60,9 @@ jobs:
           - macos-15 # ARM
           - macos-15-intel # X86
           - windows-latest
+        variant:
+          - fast # optimized for speed
+          - small # optimized for size, compressed with UPX
     steps:
       - uses: actions/checkout@v4
       - name: Setup Rust
@@ -69,10 +72,10 @@ jobs:
           components: rust-src
           profile: minimal
       - name: Install UPX
-        if: matrix.runs-on == 'windows-latest'
+        if: matrix.variant == 'small' && matrix.runs-on == 'windows-latest'
         run: choco install upx
       - name: Install UPX
-        if: startsWith(matrix.runs-on, 'ubuntu')
+        if: matrix.variant == 'small' && startsWith(matrix.runs-on, 'ubuntu')
         run: sudo apt-get install upx
       - name: Get Rust target
         id: get-rust-target
@@ -80,31 +83,38 @@ jobs:
         run: |
           echo "target=$(rustc -vV | sed -n 's|host: ||p')" >> $GITHUB_OUTPUT
       - name: Build
+        id: build
         shell: bash
         run: |
+          if [ "${{ matrix.variant }}" = "small" ]; then
+            profile=release-small
+            std_features="-Z build-std-features=optimize_for_size"
+          else
+            profile=release
+            std_features=""
+          fi
           RUSTFLAGS="-Zlocation-detail=none -Zunstable-options -Cpanic=immediate-abort" \
             cargo +nightly build \
               -Z build-std=std \
-              -Z build-std-features=optimize_for_size \
+              $std_features \
               --target ${{ steps.get-rust-target.outputs.target }} \
-              --release \
+              --profile "$profile" \
               --features=manpages
+          echo "path=target/${{ steps.get-rust-target.outputs.target }}/$profile" >> $GITHUB_OUTPUT
       - name: Standarize Windows executable path
         if: matrix.runs-on == 'windows-latest'
         shell: bash
         run: |
-          path="target/${{ steps.get-rust-target.outputs.target }}/release"
+          path="${{ steps.build.outputs.path }}"
           mv "${path}/hledger-fmt.exe" "${path}/hledger-fmt"
       - name: Compress with UPX
-        if: ${{ !startsWith(matrix.runs-on, 'macos') }}
+        if: ${{ matrix.variant == 'small' && !startsWith(matrix.runs-on, 'macos') }}
         shell: bash
-        run: |
-          upx --best --lzma \
-            target/${{ steps.get-rust-target.outputs.target }}/release/hledger-fmt
+        run: upx --best --lzma ${{ steps.build.outputs.path }}/hledger-fmt
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.runs-on }}-build
-          path: ./target/${{ steps.get-rust-target.outputs.target }}/release/hledger-fmt
+          name: ${{ matrix.runs-on }}-${{ matrix.variant }}-build
+          path: ./${{ steps.build.outputs.path }}/hledger-fmt
           if-no-files-found: error
           overwrite: true
 
@@ -113,46 +123,46 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     steps:
-      - name: Create directories
-        run: mkdir -p dist build/mac build/linux build/windows
-      - name: Download MacOS ARM artifact
+      - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
-          name: macos-15-build
-          path: ./build/mac-arm64
-      - name: Download MacOS X86 artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: macos-15-intel-build
-          path: ./build/mac-x64
-      - name: Download Linux artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: ubuntu-latest-build
-          path: ./build/linux
-      - name: Download Linux ARM artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: ubuntu-24.04-arm-build
-          path: ./build/linux-arm
-      - name: Download Windows artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: windows-latest-build
-          path: ./build/windows
-      - name: Create Linux tarballs
+          pattern: "*-build"
+          path: ./build
+      - name: Create distribution packages
+        shell: bash
         run: |
-          tar -czf dist/hledger-fmt-x86_64-unknown-linux-gnu.tar.gz -C build/linux hledger-fmt
-          tar -czf dist/hledger-fmt-arm64-unknown-linux-gnu.tar.gz -C build/linux-arm hledger-fmt
-      - name: Create MacOS tarballs
-        run: |
-          tar -czf dist/hledger-fmt-x86_64-apple-darwin.tar.gz -C build/mac-x64 hledger-fmt
-          tar -czf dist/hledger-fmt-aarch64-apple-darwin.tar.gz -C build/mac-arm64 hledger-fmt
-      - name: Create Windows zip
-        run: |
-          cd build/windows
-          mv hledger-fmt hledger-fmt.exe
-          7z a -tzip ../../dist/hledger-fmt-x86_64-pc-windows-msvc.zip hledger-fmt.exe
+          set -euo pipefail
+          mkdir -p dist
+
+          # package <runner> <target>
+          #
+          # Fast variants keep the names expected by cargo-binstall,
+          # small variants are suffixed with `-small`.
+          package() {
+            local runner="$1" target="$2" variant suffix dir
+            for variant in fast small; do
+              suffix=""
+              if [ "$variant" = "small" ]; then
+                suffix="-small"
+              fi
+              dir="build/${runner}-${variant}-build"
+              # artifacts don't preserve file permissions
+              chmod +x "$dir/hledger-fmt"
+              if [[ "$target" == *windows* ]]; then
+                mv "$dir/hledger-fmt" "$dir/hledger-fmt.exe"
+                (cd "$dir" && 7z a -tzip "../../dist/hledger-fmt-${target}${suffix}.zip" hledger-fmt.exe)
+              else
+                tar -czf "dist/hledger-fmt-${target}${suffix}.tar.gz" -C "$dir" hledger-fmt
+              fi
+            done
+          }
+
+          package ubuntu-latest x86_64-unknown-linux-gnu
+          package ubuntu-24.04-arm arm64-unknown-linux-gnu
+          package macos-15-intel x86_64-apple-darwin
+          package macos-15 aarch64-apple-darwin
+          package windows-latest x86_64-pc-windows-msvc
+          ls -la dist
       - name: Remove build directories
         run: rm -rf build
       - name: Upload artifacts

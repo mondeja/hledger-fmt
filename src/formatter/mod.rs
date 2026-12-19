@@ -101,10 +101,16 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
             JournalCstNode::EmptyLine => {
                 buffer.push(b'\n');
             }
-            JournalCstNode::MultilineComment { content, .. } => {
+            JournalCstNode::MultilineComment { content, ended } => {
                 buffer.extend_from_slice(b"comment\n");
                 buffer.extend_from_slice(content);
-                buffer.extend_from_slice(b"end comment\n");
+                if !content.is_empty() && !content.ends_with(b"\n") {
+                    // not ended comment at the end of content without newline
+                    buffer.push(b'\n');
+                }
+                if *ended {
+                    buffer.extend_from_slice(b"end comment\n");
+                }
             }
             JournalCstNode::DirectivesGroup {
                 nodes,
@@ -302,7 +308,9 @@ fn extend_entry(
 ) {
     spaces::extend(buffer, first_entry_indent as usize);
     buffer.extend_from_slice(&entry.name);
-    if !entry.value_first_part_before_decimals.is_empty() {
+    if !entry.value_first_part_before_decimals.is_empty()
+        || !entry.value_first_part_after_decimals.is_empty()
+    {
         let n_spaces = entry_spacing + max_entry_name_len as usize
             - entry.name_chars_count as usize
             + max_entry_value_first_part_before_decimals_len as usize
@@ -318,7 +326,9 @@ fn extend_entry(
         spaces::extend(buffer, n_spaces);
     }
     buffer.extend_from_slice(&entry.value_first_separator);
-    if !entry.value_second_part_before_decimals.is_empty() {
+    if !entry.value_second_part_before_decimals.is_empty()
+        || !entry.value_second_part_after_decimals.is_empty()
+    {
         let value_first_separator_len = entry.value_first_separator.len();
         let n_spaces = entry_spacing + max_entry_value_first_separator_len as usize
             - value_first_separator_len
@@ -335,7 +345,9 @@ fn extend_entry(
         spaces::extend(buffer, n_spaces);
     }
     buffer.extend_from_slice(&entry.value_second_separator);
-    if !entry.value_third_part_before_decimals.is_empty() {
+    if !entry.value_third_part_before_decimals.is_empty()
+        || !entry.value_third_part_after_decimals.is_empty()
+    {
         let value_second_separator_len = entry.value_second_separator.len();
         let n_spaces = entry_spacing + max_entry_value_second_separator_len as usize
             - value_second_separator_len

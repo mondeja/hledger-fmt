@@ -534,7 +534,7 @@ fn issue_25() {
 	; vacation  $2350 hawaii flight
 "#,
         r#"1/1/1 * transaction
-; vacation  $2350 hawaii flight
+    ; vacation  $2350 hawaii flight
 "#,
     );
 }
@@ -773,6 +773,185 @@ fn transaction_title_comment_without_spaces_around_semicolon() {
     );
     // formatting is idempotent
     assert_noop_format(expected);
+}
+
+#[test]
+fn single_character_entry_values_and_names() {
+    // single character values and names at the end of the line were dropped
+    assert_format(
+        r"2026-01-01 groceries
+    expenses:food  5
+    assets:cash  -5
+
+2026-01-02 single letter accounts
+    a  1
+    b
+",
+        r"2026-01-01 groceries
+    expenses:food   5
+    assets:cash    -5
+
+2026-01-02 single letter accounts
+    a  1
+    b
+",
+    );
+}
+
+#[test]
+fn tab_indented_and_tab_separated_entries() {
+    // tabs can indent entries and, as hledger, two or more whitespaces
+    // separate entry names from values, but a single tab doesn't
+    assert_format(
+        "2026-01-01 tab indented
+\tassets:cash\t\t$10
+\texpenses:food
+
+2026-01-02 a single tab is not a separator
+    a\t1
+    b  1
+",
+        "2026-01-01 tab indented
+    assets:cash    $10
+    expenses:food
+
+2026-01-02 a single tab is not a separator
+    a\t1
+    b    1
+",
+    );
+}
+
+#[test]
+fn unexpected_content_after_third_entry_value_part() {
+    // content after the third part of a value was dropped
+    assert_format(
+        r#"2026-01-01 extra separators
+    a  1 A = 2 B @ 3 C = 4 D
+    b  1 A @ 3 C @ 4 D
+    c  1 A = 2 B @ 3 "C D" extra
+"#,
+        r#"2026-01-01 extra separators
+    a  1 A  =  2 B  @  3 C = 4 D
+    b  1 A  @  3 C  @  4 D
+    c  1 A  =  2 B  @  3 "C D" extra
+"#,
+    );
+}
+
+#[test]
+fn entry_value_parts_without_numbers() {
+    // value parts without numbers were joined to the previous text
+    assert_format(
+        r#"2026-01-01 x
+    a  EUR
+    b  "Chocolate Frogs"
+    c  1 A = B
+    dd  10 EUR
+"#,
+        r#"2026-01-01 x
+    a     EUR
+    b     "Chocolate Frogs"
+    c    1 A                 =  B
+    dd  10 EUR
+"#,
+    );
+    assert_noop_format(
+        r#"2026-01-01 x
+    a     EUR
+    b     "Chocolate Frogs"
+    c    1 A                 =  B
+    dd  10 EUR
+"#,
+    );
+}
+
+#[test]
+fn blocks_without_empty_lines_between_them() {
+    // transactions were dropped or merged when directives or multiline
+    // comments started just after them, and vice versa
+    assert_noop_format(
+        r"2024-01-01 buy
+    assets:stock  10 AAPL  @  $150
+    assets:cash
+P 2024-01-02 AAPL $155
+account foo
+2026-01-01 x
+    a  10
+account bar
+2026-01-02 y
+    b  20
+comment
+foo
+end comment
+",
+    );
+}
+
+#[test]
+fn carriage_returns_at_the_end_of_lines() {
+    // carriage returns ending lines are whitespace, so formatting removes
+    // all of them, including in the last line without newline
+    assert_format(
+        "2026-01-01 x\r\r\n    a  1\r\n    b\r\r",
+        "2026-01-01 x\n    a  1\n    b\n",
+    );
+}
+
+#[test]
+fn multiline_comment_not_ended_at_end_of_file() {
+    // `end comment` is optional at the end of the file, as in hledger
+    assert_format("comment\nfoo", "comment\nfoo\n");
+    assert_noop_format("comment\nfoo\n\nbar\n");
+}
+
+#[test]
+fn empty_lines_inside_multiline_comment() {
+    // empty lines are part of the comment content, not moved before it
+    assert_noop_format(
+        r"comment
+first
+
+second
+
+end comment
+",
+    );
+}
+
+/// Bytes of the content that are not whitespace
+fn non_whitespace(content: &[u8]) -> Vec<u8> {
+    content
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect()
+}
+
+#[test]
+fn corpus_formatting_invariants() {
+    let mut paths: Vec<_> = std::fs::read_dir("fuzz/corpus")
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty());
+
+    for path in paths {
+        let file_name = path.file_name().unwrap().to_string_lossy().to_string();
+        let content = read_corpus_file(&file_name);
+
+        let first = format_content(&parse_content(content.as_bytes()).unwrap());
+        let second = format_content(&parse_content(&first).unwrap());
+        assert!(first == second, "formatting {file_name} is not idempotent");
+
+        // only whitespace changes
+        assert!(
+            non_whitespace(content.as_bytes()) == non_whitespace(&first),
+            "formatting {file_name} changes more than whitespace"
+        );
+    }
 }
 
 // Real-world corpus file tests
