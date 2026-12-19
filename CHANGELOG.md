@@ -18,6 +18,9 @@
   ASCII, taking their lengths instead.
 - Print diffs about 2.5 times faster, writing their lines to STDERR through a
   single buffered stream instead of one write per line.
+- Check already formatted journals from the CLI about 25% faster, comparing
+  their formatted content with them in chunks while formatting them, instead
+  of building their whole formatted content to compare it after.
 
 ### Changes
 

@@ -289,3 +289,24 @@ b.journal
 \x1b[0m"
     );
 }
+
+/// Formatted journals are not printed nor written, and exit with code 0.
+#[test]
+fn formatted_journal() {
+    let content = "2015-10-16 food\n  expenses:food  $10\n";
+    for fix in [false, true] {
+        let dir = tempdir();
+        let file = dir.path().join("test.journal");
+        std::fs::write(&file, content).unwrap();
+        let mut cmd = init_cmd(&dir);
+        if fix {
+            cmd.arg("--fix");
+        }
+
+        let output = cmd.output().unwrap();
+        assert!(output.status.success(), "--fix={fix}");
+        assert!(output.stdout.is_empty(), "--fix={fix}");
+        assert!(output.stderr.is_empty(), "--fix={fix}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
+    }
+}

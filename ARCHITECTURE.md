@@ -124,6 +124,13 @@ output is discarded.
      decimals, and the comments are aligned after the widest last amount.
 3. `push_spaces` writes padding with `Vec::resize`.
 
+The CLI uses `format_bytes_if_changed` instead, which returns nothing when the
+formatted content is the same as the content. While they are the same, the
+`FormatterSink` compares the formatted content with the content in chunks of
+32 KiB and discards it, so formatted journals are checked without allocating
+their formatted content. At the first difference, the buffer gets the content
+compared until then and keeps the rest of the formatted content.
+
 Because the parser provided character counts (UTF-8 aware), the formatter never
 re-scans slices to compute display widths.
 

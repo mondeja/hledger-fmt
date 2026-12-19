@@ -74,8 +74,10 @@ pub fn run(cmd: clap::Command) -> i32 {
             }
         }
 
-        let buffer = match crate::format_journal_bytes(&content) {
-            Ok(buffer) => buffer,
+        let opts =
+            crate::formatter::FormatJournalOptions::new().with_estimated_length(content.len());
+        let formatted = match crate::formatter::format_bytes_if_changed(&content, &opts) {
+            Ok(formatted) => formatted,
             Err(e) => {
                 if !something_printed {
                     something_printed = true;
@@ -90,17 +92,20 @@ pub fn run(cmd: clap::Command) -> i32 {
                 continue;
             }
         };
-        if buffer == content {
-            #[cfg(feature = "diff")]
-            {
-                if !no_diff {
+        let buffer = match formatted {
+            Some(buffer) => std::borrow::Cow::Owned(buffer),
+            None => {
+                // without diff, the unchanged content is printed
+                #[cfg(feature = "diff")]
+                let print_unchanged = no_diff;
+                #[cfg(not(feature = "diff"))]
+                let print_unchanged = false;
+                if !print_unchanged {
                     continue;
                 }
+                std::borrow::Cow::Borrowed(&content[..])
             }
-
-            #[cfg(not(feature = "diff"))]
-            continue;
-        }
+        };
 
         if exitcode == 0 && !exit_zero_on_changes {
             exitcode = 2;
