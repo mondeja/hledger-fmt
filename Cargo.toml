@@ -57,10 +57,14 @@ tracing = [
 
 [profile.release]
 strip = true
-opt-level = "z" # optimize for size
+opt-level = 3 # optimize for speed
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[profile.release-small]
+inherits = "release"
+opt-level = "z" # optimize for size
 
 [workspace]
 members = [".", "tests", "crates/bench_helpers"]

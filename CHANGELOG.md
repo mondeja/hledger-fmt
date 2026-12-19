@@ -29,6 +29,14 @@
   instead of moving them out of the transaction.
 - Fix trailing whitespace of entry values with unclosed quotes being removed
   one character on each format instead of at once.
+- Fix pre-built binaries of release archives not being executable.
+
+### Enhancements
+
+- Optimize pre-built binaries and builds from source for speed instead of
+  size. Pre-built binaries optimized for size and compressed with UPX are
+  available with the `-small` suffix, and smaller builds from source with
+  `cargo install hledger-fmt --profile release-small`.
 
 ## 2026-05-15 - [0.3.9]
 
