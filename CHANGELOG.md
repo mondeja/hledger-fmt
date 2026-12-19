@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## 2026-12-19 - [0.3.10]
+
+### Bug fixes
+
+- Fix `#` inside transaction descriptions being treated as a comment.
+- Fix `;` comments not followed by a space being kept in transaction titles.
+
 ## 2026-05-15 - [0.3.9]
 
 ### Bug fixes
@@ -240,7 +247,8 @@
 
 First beta release
 
-[Unreleased]: https://github.com/mondeja/hledger-fmt/compare/v0.3.9...master
+[Unreleased]: https://github.com/mondeja/hledger-fmt/compare/v0.3.10...master
+[0.3.10]: https://github.com/mondeja/hledger-fmt/compare/v0.3.9...v0.3.10
 [0.3.9]: https://github.com/mondeja/hledger-fmt/compare/v0.3.8...v0.3.9
 [0.3.8]: https://github.com/mondeja/hledger-fmt/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/mondeja/hledger-fmt/compare/v0.3.6...v0.3.7

@@ -33,7 +33,7 @@ pub(crate) fn init_file_tracing(path: &std::path::Path) {
 
 #[cfg(test)]
 #[ctor::ctor]
-fn init_stdout_tracing() {
+unsafe fn init_stdout_tracing() {
     let filter = create_env_filter();
     let builder = tracing_subscriber::fmt()
         .with_env_filter(filter)
