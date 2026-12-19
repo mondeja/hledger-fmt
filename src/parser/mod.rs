@@ -9,11 +9,11 @@ use crate::byte_str::ByteStr;
 use errors::SyntaxError;
 
 /// A journal file
-#[cfg(any(test, feature = "bench"))]
+#[cfg(test)]
 pub type JournalFile<'a> = Vec<JournalCstNode<'a>>;
 
 /// Each node in a journal file
-#[cfg(any(test, feature = "bench"))]
+#[cfg(test)]
 #[cfg_attr(any(test, feature = "tracing"), derive(Debug, PartialEq))]
 pub enum JournalCstNode<'a> {
     /// An empty line
@@ -259,7 +259,7 @@ pub(crate) trait JournalSink<'a> {
 }
 
 /// Store the nodes in a journal file
-#[cfg(any(test, feature = "bench"))]
+#[cfg(test)]
 impl<'a> JournalSink<'a> for JournalFile<'a> {
     #[inline]
     fn empty_line(&mut self) {
@@ -277,6 +277,8 @@ impl<'a> JournalSink<'a> for JournalFile<'a> {
     }
 
     #[inline]
+    // drain instead of `mem::take` to keep the parser vector capacity
+    #[allow(clippy::drain_collect)]
     fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: u16) {
         // copy the nodes, so the parser keeps the vector capacity for the
         // next group instead of growing a new vector from zero
@@ -287,6 +289,8 @@ impl<'a> JournalSink<'a> for JournalFile<'a> {
     }
 
     #[inline]
+    // drain instead of `mem::take` to keep the parser vector capacity
+    #[allow(clippy::drain_collect)]
     fn transaction(
         &mut self,
         title: ByteStr<'a>,
@@ -307,12 +311,47 @@ impl<'a> JournalSink<'a> for JournalFile<'a> {
     }
 }
 
-#[cfg(any(test, feature = "bench"))]
-pub fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::SyntaxError> {
+#[cfg(test)]
+pub(crate) fn parse_content<'a>(bytes: &'a [u8]) -> Result<JournalFile<'a>, errors::SyntaxError> {
     // Start with a modest capacity; Vec grows as needed without huge upfront allocations.
     let mut journal = Vec::with_capacity(16);
     parse_into(bytes, &mut journal)?;
     Ok(journal)
+}
+
+/// Discard the nodes, to benchmark the parser alone
+#[cfg(feature = "bench")]
+pub(crate) struct DiscardSink;
+
+#[cfg(feature = "bench")]
+impl<'a> JournalSink<'a> for DiscardSink {
+    #[inline]
+    fn empty_line(&mut self) {}
+
+    #[inline]
+    fn single_line_comment(&mut self, _comment: IndentedComment<'a>) {}
+
+    #[inline]
+    fn multiline_comment(&mut self, _content: ByteStr<'a>, _ended: bool) {}
+
+    #[inline]
+    fn directives_group(
+        &mut self,
+        _nodes: &mut Vec<DirectiveNode<'a>>,
+        _max_name_content_len: u16,
+    ) {
+    }
+
+    #[inline]
+    fn transaction(
+        &mut self,
+        _title: ByteStr<'a>,
+        _title_comment: Option<InlineComment<'a>>,
+        _entries: &mut Vec<TransactionNode<'a>>,
+        _first_entry_indent: u16,
+        _widths: EntryWidths,
+    ) {
+    }
 }
 
 /// Parse a journal content, passing its nodes to the sink in order

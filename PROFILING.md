@@ -13,9 +13,9 @@ export HLEDGER_FMT_BENCH_FILES="basic.journal"
 # Profile the combined parse+format operation
 ./scripts/profile.sh roundtrip
 
-# Profile just parsing or formatting
+# Profile just parsing (formatting happens while parsing, so it is profiled
+# as part of the combined operation)
 ./scripts/profile.sh parse
-./scripts/profile.sh format
 
 # Analyze binary size and code bloat
 ./scripts/bloat-analysis.sh
@@ -39,8 +39,8 @@ HLEDGER_FMT_BENCH_FILES="cheatsheet.hledger,stock-trading.journal" \
   cargo bench --features bench
 ```
 
-This measures parse, format, and combined operations and generates reports in
-`target/criterion/`.
+This measures parsing and the combined parse+format operation, and generates
+reports in `target/criterion/`.
 
 ## Code Size Analysis
 
@@ -119,9 +119,9 @@ perf report
 
 Look for functions appearing frequently in profiles:
 
-- **Parser hot paths**: `parse_content`, `maybe_start_with_directive`,
-  `parse_transaction_entry`
-- **Formatter hot paths**: `format_nodes`, `extend_entry`, `spaces::extend`
+- **Parser hot paths**: `parse_into`, `maybe_start_with_directive`,
+  `parse_transaction_entry`, `parse_entry_value`
+- **Formatter hot paths**: `format_transaction`, `extend_entry`, `push_spaces`
 - **Utilities**: `utf8_chars_count`,
   `split_value_in_before_decimals_after_decimals`
 

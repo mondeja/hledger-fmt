@@ -83,13 +83,10 @@ pub fn format_journal_bytes_with_options(
     formatter::format_bytes(content, &merged_options)
 }
 
+/// Parse an hledger journal file content without formatting it, to
+/// benchmark the parser.
 #[cfg(feature = "bench")]
 #[inline]
-pub fn format_parsed_journal(parsed: &parser::JournalFile) -> Result<Vec<u8>, SyntaxError> {
-    let format_opts = formatter::FormatJournalOptions::new();
-    let formatted = formatter::format_content_with_options(parsed, &format_opts);
-    Ok(formatted)
+pub fn parse_journal_bytes(content: &[u8]) -> Result<(), SyntaxError> {
+    parser::parse_into(content, &mut parser::DiscardSink)
 }
-
-#[cfg(feature = "bench")]
-pub use parser::parse_content;

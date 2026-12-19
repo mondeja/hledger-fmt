@@ -7,7 +7,7 @@ use crate::parser::{
     errors::SyntaxError, Directive, DirectiveNode, EntryWidths, IndentedComment, InlineComment,
     JournalSink, TransactionEntry, TransactionNode,
 };
-#[cfg(any(test, feature = "bench"))]
+#[cfg(test)]
 use crate::parser::{JournalCstNode, JournalFile};
 
 pub struct FormatJournalOptions {
@@ -72,7 +72,7 @@ fn format_content(nodes: &JournalFile) -> Vec<u8> {
     format_content_with_options(nodes, &FormatJournalOptions::default())
 }
 
-#[cfg(any(test, feature = "bench"))]
+#[cfg(test)]
 pub(crate) fn format_content_with_options(
     nodes: &JournalFile,
     opts: &FormatJournalOptions,
@@ -145,7 +145,7 @@ impl<'a> JournalSink<'a> for FormatterSink<'_> {
     }
 }
 
-#[cfg(any(test, feature = "bench"))]
+#[cfg(test)]
 fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize) {
     #[cfg(any(test, feature = "tracing"))]
     {
