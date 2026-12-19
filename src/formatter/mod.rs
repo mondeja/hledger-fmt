@@ -5,7 +5,7 @@ use crate::Vec;
 use crate::byte_str::ByteStr;
 use crate::parser::{
     errors::SyntaxError, Directive, DirectiveNode, EntryWidths, IndentedComment, InlineComment,
-    JournalSink, TransactionEntry, TransactionNode,
+    JournalSink, TransactionEntry, TransactionNode, TransactionTitle,
 };
 #[cfg(test)]
 use crate::parser::{JournalCstNode, JournalFile};
@@ -88,53 +88,134 @@ pub(crate) fn format_bytes(
     content: &[u8],
     opts: &FormatJournalOptions,
 ) -> Result<Vec<u8>, SyntaxError> {
-    let mut buffer = Vec::with_capacity(opts.estimated_length);
     let mut sink = FormatterSink {
-        buffer: &mut buffer,
+        buffer: Vec::with_capacity(opts.estimated_length),
         entry_spacing: opts.entry_spacing,
+        unchanged: None,
+        estimated_length: opts.estimated_length,
     };
     crate::parser::parse_into(content, &mut sink)?;
-    Ok(buffer)
+    Ok(sink.buffer)
+}
+
+/// Format the content of a journal like [`format_bytes`], returning none
+/// when the formatted content is the same as the content.
+///
+/// While they are the same, the formatted content is compared in chunks and
+/// discarded, so formatted journals are checked without allocating their
+/// formatted content.
+#[cfg(any(test, feature = "cli"))]
+pub(crate) fn format_bytes_if_changed(
+    content: &[u8],
+    opts: &FormatJournalOptions,
+) -> Result<Option<Vec<u8>>, SyntaxError> {
+    let mut sink = FormatterSink {
+        buffer: Vec::with_capacity(COMPARED_CHUNK_LENGTH * 2),
+        entry_spacing: opts.entry_spacing,
+        unchanged: Some(Unchanged {
+            content,
+            compared: 0,
+        }),
+        estimated_length: opts.estimated_length,
+    };
+    crate::parser::parse_into(content, &mut sink)?;
+    sink.compare();
+    Ok(match sink.unchanged {
+        Some(Unchanged { content, compared }) if compared == content.len() => None,
+        // the formatted content is the start of the content
+        Some(Unchanged { content, compared }) => Some(content[..compared].to_vec()),
+        None => Some(sink.buffer),
+    })
+}
+
+/// Length of formatted content from which it is compared with the content
+const COMPARED_CHUNK_LENGTH: usize = 32 * 1024;
+
+/// Content of a journal while it is the same as its formatted content
+struct Unchanged<'c> {
+    content: &'c [u8],
+    /// Length of the content already compared with the formatted content
+    compared: usize,
 }
 
 /// Formats the nodes of a journal into a buffer as the parser completes them
-struct FormatterSink<'b> {
-    buffer: &'b mut Vec<u8>,
+struct FormatterSink<'c> {
+    buffer: Vec<u8>,
     entry_spacing: usize,
+    /// The content while it is the same as the formatted content, if checking
+    /// it. The buffer only keeps the formatted content not compared yet.
+    unchanged: Option<Unchanged<'c>>,
+    /// Estimated length of the formatted content
+    estimated_length: usize,
+}
+
+impl FormatterSink<'_> {
+    /// Compare the formatted content, after writing each node, when checking
+    /// if the content changes and there is enough of it
+    #[inline(always)]
+    fn node_written(&mut self) {
+        if self.unchanged.is_some() && self.buffer.len() >= COMPARED_CHUNK_LENGTH {
+            self.compare();
+        }
+    }
+
+    /// Compare the formatted content not compared yet with the content. When
+    /// they differ, the buffer gets the content compared before, so it keeps
+    /// the whole formatted content from then on.
+    fn compare(&mut self) {
+        let Some(unchanged) = &mut self.unchanged else {
+            return;
+        };
+        let end = unchanged.compared + self.buffer.len();
+        if unchanged.content.get(unchanged.compared..end) == Some(&self.buffer[..]) {
+            unchanged.compared = end;
+            self.buffer.clear();
+        } else {
+            let mut buffer = Vec::with_capacity(self.estimated_length.max(end));
+            buffer.extend_from_slice(&unchanged.content[..unchanged.compared]);
+            buffer.extend_from_slice(&self.buffer);
+            self.buffer = buffer;
+            self.unchanged = None;
+        }
+    }
 }
 
 impl<'a> JournalSink<'a> for FormatterSink<'_> {
     #[inline]
     fn empty_line(&mut self) {
         self.buffer.push(b'\n');
+        self.node_written();
     }
 
     #[inline]
     fn single_line_comment(&mut self, comment: IndentedComment<'a>) {
-        format_single_line_comment(self.buffer, &comment);
+        format_single_line_comment(&mut self.buffer, &comment);
+        self.node_written();
     }
 
     #[inline]
     fn multiline_comment(&mut self, content: ByteStr<'a>, ended: bool) {
-        format_multiline_comment(self.buffer, &content, ended);
+        format_multiline_comment(&mut self.buffer, &content, ended);
+        self.node_written();
     }
 
     #[inline]
     fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: u16) {
-        format_directives_group(self.buffer, nodes, max_name_content_len);
+        format_directives_group(&mut self.buffer, nodes, max_name_content_len);
+        self.node_written();
     }
 
     #[inline]
     fn transaction(
         &mut self,
-        title: ByteStr<'a>,
+        title: TransactionTitle<'a>,
         title_comment: Option<InlineComment<'a>>,
         entries: &mut Vec<TransactionNode<'a>>,
         first_entry_indent: u16,
         widths: EntryWidths,
     ) {
         format_transaction(
-            self.buffer,
+            &mut self.buffer,
             &title,
             title_comment.as_ref(),
             entries,
@@ -142,6 +223,7 @@ impl<'a> JournalSink<'a> for FormatterSink<'_> {
             &widths,
             self.entry_spacing,
         );
+        self.node_written();
     }
 }
 
@@ -272,23 +354,36 @@ fn format_directives_group(
 #[inline]
 fn format_transaction(
     buffer: &mut Vec<u8>,
-    title: &ByteStr,
+    title: &TransactionTitle,
     title_comment: Option<&InlineComment>,
     entries: &[TransactionNode],
     first_entry_indent: u16,
     widths: &EntryWidths,
     entry_spacing: usize,
 ) {
-    buffer.extend_from_slice(title);
+    // the parts of the title separated by one space, like hledger does
+    let title_start = buffer.len();
+    buffer.extend_from_slice(&title.date);
+    if let Some(status) = title.status {
+        buffer.push(b' ');
+        buffer.push(status as u8);
+    }
+    if let Some(code) = &title.code {
+        buffer.push(b' ');
+        buffer.extend_from_slice(code);
+    }
+    if !title.description.is_empty() {
+        buffer.push(b' ');
+        buffer.extend_from_slice(&title.description);
+    }
+    let title_chars_count = crate::byte_str::utf8_chars_count(&buffer[title_start..]);
+
     if let Some(comment) = title_comment {
         push_spaces(buffer, 2);
         buffer.push(comment.prefix as u8);
         buffer.extend_from_slice(&comment.content);
     }
     buffer.push(b'\n');
-
-    // Cache title_chars_count outside the loop since title doesn't change
-    let title_chars_count = title.chars_count();
 
     for entry in entries {
         match entry {

@@ -180,3 +180,133 @@ fn no_diff_and_exit_zero_on_changes() {
 "
     );
 }
+
+/// Journal with control characters in a comment, a bell and an ANSI escape
+/// sequence, which are kept in the diffs
+const JOURNAL_WITH_CONTROL_CHARACTERS: &str =
+    "2015-10-16 food\n  expenses:food     $10  ; bell \x07 and \x1b[31mred\n";
+
+/// Diffs printed to STDERR when it doesn't support colors have no colors
+/// and keep the control characters of the journal.
+#[test]
+fn diff_without_colors_keeps_control_characters() {
+    let expected = "  2015-10-16 food
+-   expenses:food     $10  ; bell \x07 and \x1b[31mred
++   expenses:food  $10  ; bell \x07 and \x1b[31mred
+";
+
+    // STDERR captured by a pipe doesn't support colors, and `NO_COLOR`
+    // disables them
+    for no_color in [false, true] {
+        let dir = tempdir();
+        let file = dir.path().join("test.journal");
+        std::fs::write(&file, JOURNAL_WITH_CONTROL_CHARACTERS).unwrap();
+        let mut cmd = init_cmd(&dir);
+        cmd.arg("--exit-zero-on-changes")
+            .env_remove("CLICOLOR_FORCE")
+            .env_remove("NO_COLOR");
+        if no_color {
+            cmd.env("NO_COLOR", "1");
+        }
+
+        let output = cmd.output().unwrap();
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            expected,
+            "NO_COLOR={no_color}"
+        );
+    }
+}
+
+/// Diffs printed to STDERR when colors are forced have the lines colored by
+/// their changes and keep the control characters of the journal.
+#[cfg(feature = "color")]
+#[test]
+fn diff_with_colors() {
+    let dir = tempdir();
+    let file = dir.path().join("test.journal");
+    std::fs::write(&file, JOURNAL_WITH_CONTROL_CHARACTERS).unwrap();
+    let mut cmd = init_cmd(&dir);
+    cmd.arg("--exit-zero-on-changes")
+        .env("CLICOLOR_FORCE", "1")
+        .env_remove("NO_COLOR");
+
+    let output = cmd.output().unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "\x1b[2m  2015-10-16 food
+\x1b[0m\x1b[91m-   expenses:food     $10  ; bell \x07 and \x1b[31mred
+\x1b[0m\x1b[92m+   expenses:food  $10  ; bell \x07 and \x1b[31mred
+\x1b[0m"
+    );
+}
+
+/// The names of the files are printed before their diffs, which are
+/// buffered, also with colors.
+#[cfg(feature = "color")]
+#[test]
+fn diffs_with_colors_of_multiple_files() {
+    let dir = tempdir();
+    std::fs::write(
+        dir.path().join("a.journal"),
+        "2015-10-16 food\n  expenses:food     $10\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("b.journal"),
+        "2015-10-17 rent\n  expenses:rent     $20\n",
+    )
+    .unwrap();
+    let mut cmd = init_cmd(&dir);
+    cmd.arg("--exit-zero-on-changes")
+        .arg("a.journal")
+        .arg("b.journal")
+        .env("CLICOLOR_FORCE", "1")
+        .env_remove("NO_COLOR");
+
+    let output = cmd.output().unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "=========
+a.journal
+=========
+\x1b[2m  2015-10-16 food
+\x1b[0m\x1b[91m-   expenses:food     $10
+\x1b[0m\x1b[92m+   expenses:food  $10
+\x1b[0m
+=========
+b.journal
+=========
+\x1b[2m  2015-10-17 rent
+\x1b[0m\x1b[91m-   expenses:rent     $20
+\x1b[0m\x1b[92m+   expenses:rent  $20
+\x1b[0m"
+    );
+}
+
+/// Formatted journals are not printed nor written, and exit with code 0.
+#[test]
+fn formatted_journal() {
+    let content = "2015-10-16 food\n  expenses:food  $10\n";
+    for fix in [false, true] {
+        let dir = tempdir();
+        let file = dir.path().join("test.journal");
+        std::fs::write(&file, content).unwrap();
+        let mut cmd = init_cmd(&dir);
+        if fix {
+            cmd.arg("--fix");
+        }
+
+        let output = cmd.output().unwrap();
+        assert!(output.status.success(), "--fix={fix}");
+        assert!(output.stdout.is_empty(), "--fix={fix}");
+        assert!(output.stderr.is_empty(), "--fix={fix}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
+    }
+}

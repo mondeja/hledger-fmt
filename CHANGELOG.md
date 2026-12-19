@@ -2,11 +2,6 @@
 
 ## Unreleased - [0.3.11]
 
-### Bug fixes
-
-- Fix entry values longer than 65,535 bytes being cut inside characters,
-  dropping content.
-
 ### Enhancements
 
 - Format journals while parsing them, block by block, instead of building the
@@ -18,12 +13,24 @@
   string first.
 - Don't validate again as UTF-8 the strings returned by `format_journal` and
   `format_journal_with_options` in release builds.
-- Count the characters of each part of the transaction entries only once.
+- Don't count the characters of transaction entries whose name and value are
+  ASCII, taking their lengths instead.
+- Print diffs about 2.5 times faster, writing their lines to STDERR through a
+  single buffered stream instead of one write per line.
+- Check already formatted journals from the CLI about 25% faster, comparing
+  their formatted content with them in chunks while formatting them, instead
+  of building their whole formatted content to compare it after.
 
 ### Changes
 
-- The `bench` feature exposes `parse_journal_bytes` to benchmark the parser,
-  instead of `parse_content` and `format_parsed_journal`.
+- Format transaction titles like hledger does, separating their date, status,
+  code and description by one space and removing the spaces at their end. The
+  spaces inside descriptions and the titles that don't start with a date, like
+  the ones of periodic transactions, are kept.
+- Print diffs without colors, when STDERR doesn't support them, about twice as
+  fast, writing their lines without colors instead of removing them after. The
+  control characters of the journals are kept in these diffs, as in the ones
+  with colors.
 
 ## 2026-12-19 - [0.3.10]
 
