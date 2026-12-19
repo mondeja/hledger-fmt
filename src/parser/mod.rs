@@ -945,48 +945,22 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
         // properly setted so we need to set it here
         data.first_entry_indent = indent as u16;
     }
-    let mut inside_entry_value = false;
+    // the value ends at a comment or at the end of the line
     let mut comment = None;
-    let mut entry_value_start = end;
-    let mut entry_value_end = entry_value_start;
-
-    while end < line_length {
-        let c = line[end];
-        end += 1;
-        if !inside_entry_value {
-            if c == b';' || c == b'#' {
-                // transaction entry with empty value
-                comment = parse_inline_comment(
-                    line,
-                    line_length,
-                    end,
-                    Some(if c == b'#' {
-                        CommentPrefix::Hash
-                    } else {
-                        CommentPrefix::Semicolon
-                    }),
-                );
-                break;
-            } else if !c.is_ascii_whitespace() {
-                inside_entry_value = true;
-                entry_value_start = end - 1;
-                entry_value_end = end;
-            }
-        } else if c == b';' || c == b'#' {
-            comment = parse_inline_comment(
-                line,
-                line_length,
-                end,
-                Some(if c == b'#' {
-                    CommentPrefix::Hash
-                } else {
-                    CommentPrefix::Semicolon
-                }),
-            );
-            break;
-        } else {
-            entry_value_end = end;
+    let entry_value_end = match memchr::memchr2(b';', b'#', &line[end..]) {
+        Some(pos) => {
+            let prefix_pos = end + pos;
+            comment = Some(InlineComment {
+                content: ByteStr::from(&line[prefix_pos + 1..]),
+                prefix: CommentPrefix::from_byte(line[prefix_pos]),
+            });
+            prefix_pos
         }
+        None => line_length,
+    };
+    let mut entry_value_start = end;
+    while entry_value_start < entry_value_end && line[entry_value_start].is_ascii_whitespace() {
+        entry_value_start += 1;
     }
 
     let entry_value = &line[entry_value_start..entry_value_end];

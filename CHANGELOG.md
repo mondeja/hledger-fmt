@@ -21,6 +21,8 @@
 - Count the characters of each part of the transaction entries only once.
 - Don't count the characters of transaction entries whose name and value are
   ASCII, taking their lengths instead.
+- Find the comments of transaction entries with a vectorized search instead of
+  checking their values byte by byte.
 - Print diffs about 2.5 times faster, writing their lines to STDERR through a
   single buffered stream instead of one write per line.
 
