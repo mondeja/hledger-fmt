@@ -156,13 +156,21 @@ pub struct EntryAmount<'a> {
 }
 
 impl<'a> EntryAmount<'a> {
-    /// Character counts of the parts before and after the decimals
+    /// Character counts of the parts before and after the decimals, which are
+    /// their lengths when they are ASCII
     #[inline]
-    fn chars_counts(&self) -> (u16, u16) {
-        (
-            self.before_decimals.chars_count() as u16,
-            self.after_decimals.chars_count() as u16,
-        )
+    fn chars_counts(&self, ascii: bool) -> (u16, u16) {
+        if ascii {
+            (
+                self.before_decimals.len() as u16,
+                self.after_decimals.len() as u16,
+            )
+        } else {
+            (
+                self.before_decimals.chars_count() as u16,
+                self.after_decimals.chars_count() as u16,
+            )
+        }
     }
 
     #[inline]
@@ -937,8 +945,6 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
         // properly setted so we need to set it here
         data.first_entry_indent = indent as u16;
     }
-    let name_chars_count = entry_name.chars_count() as u16;
-
     let mut inside_entry_value = false;
     let mut comment = None;
     let mut entry_value_start = end;
@@ -988,13 +994,20 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
         amounts,
         separators,
     } = parse_entry_value(entry_value);
+    // in ASCII, the most common case, characters are bytes, so the name and
+    // the value don't need their characters counted
+    let ascii = line[entry_name_start..entry_value_end].is_ascii();
     let entry = TransactionEntry {
+        name_chars_count: if ascii {
+            entry_name.len()
+        } else {
+            entry_name.chars_count()
+        } as u16,
         name: entry_name,
-        amounts_chars_counts: core::array::from_fn(|k| amounts[k].chars_counts()),
+        amounts_chars_counts: core::array::from_fn(|k| amounts[k].chars_counts(ascii)),
         amounts,
         separators,
         comment,
-        name_chars_count,
     };
 
     data.entry_widths.update(&entry);
