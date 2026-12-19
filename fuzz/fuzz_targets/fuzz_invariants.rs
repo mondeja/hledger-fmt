@@ -19,8 +19,8 @@ fuzz_target!(|data: &[u8]| {
     let Ok(first) = hledger_fmt::format_journal_bytes(data) else {
         return;
     };
-    let second = hledger_fmt::format_journal_bytes(&first)
-        .expect("formatted output must be parseable");
+    let second =
+        hledger_fmt::format_journal_bytes(&first).expect("formatted output must be parseable");
     assert!(first == second, "formatting is not idempotent");
 
     assert!(
