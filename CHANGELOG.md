@@ -21,13 +21,15 @@
 - Count the characters of each part of the transaction entries only once.
 - Don't count the characters of transaction entries whose name and value are
   ASCII, taking their lengths instead.
-- Find the comments of transaction entries with a vectorized search instead of
-  checking their values byte by byte.
 - Print diffs about 2.5 times faster, writing their lines to STDERR through a
   single buffered stream instead of one write per line.
 
 ### Changes
 
+- Format transaction titles like hledger does, separating their date, status,
+  code and description by one space and removing the spaces at their end. The
+  spaces inside descriptions and the titles that don't start with a date, like
+  the ones of periodic transactions, are kept.
 - The `bench` feature exposes `parse_journal_bytes` to benchmark the parser,
   instead of `parse_content` and `format_parsed_journal`.
 

@@ -27,13 +27,13 @@ Entry point: `parse_into(bytes: &[u8], sink: &mut impl JournalSink) -> Result<()
 The parser passes the nodes of the journal, in order, to a `JournalSink` as
 soon as it completes each of them:
 
-| Sink method           | Node                                                                 | Description                                                      |
-| --------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `empty_line`          | —                                                                    | blank line (including whitespace-only lines)                     |
-| `single_line_comment` | `IndentedComment`                                                    | top-level comment line (`# foo`, `; foo`)                        |
-| `multiline_comment`   | content, `ended`                                                     | `comment … end comment` block (`end comment` is optional at EOF) |
-| `directives_group`    | `DirectiveNode` list, `max_name_content_len`                         | consecutive directives                                           |
-| `transaction`         | title, title comment, `TransactionNode` list, entries indent, widths | full postings block                                              |
+| Sink method           | Node                                                                              | Description                                                      |
+| --------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `empty_line`          | —                                                                                 | blank line (including whitespace-only lines)                     |
+| `single_line_comment` | `IndentedComment`                                                                 | top-level comment line (`# foo`, `; foo`)                        |
+| `multiline_comment`   | content, `ended`                                                                  | `comment … end comment` block (`end comment` is optional at EOF) |
+| `directives_group`    | `DirectiveNode` list, `max_name_content_len`                                      | consecutive directives                                           |
+| `transaction`         | `TransactionTitle`, title comment, `TransactionNode` list, entries indent, widths | full postings block                                              |
 
 The vectors of directives and transaction entries are lent to the sink, which
 can read them or take them. The parser empties them afterwards and reuses them
@@ -89,10 +89,15 @@ byte buffer.
 3. A group of directives or a transaction ends at a blank line, at a
    non-indented line that starts another block (directive, transaction or
    comment block) or at the end of the file, and is passed to the sink.
-4. `parse_transaction_entry` splits an entry line into its indentation (a tab
+4. `split_transaction_title` splits a title like hledger reads it: the date
+   and secondary date, an optional status mark, an optional code in
+   parentheses after whitespace, and the description. Titles that don't start
+   with a date followed by whitespace, like the ones of periodic transactions,
+   are kept as they are.
+5. `parse_transaction_entry` splits an entry line into its indentation (a tab
    counts as 4 columns), name, value and comment. As in hledger, the name ends
    at two or more consecutive spaces or tabs; a single tab is not a separator.
-5. `parse_entry_value` splits the value into up to three amounts and two
+6. `parse_entry_value` splits the value into up to three amounts and two
    separators with a phase machine (commodity before, number, commodity after,
    separator). The third amount takes the rest of the value, so unexpected
    content is never lost. `split_value_in_before_decimals_after_decimals`
@@ -113,7 +118,8 @@ output is discarded.
      with their stored indent and prefix.
    - `format_directives_group` computes padding using cached character counts
      and `max_name_content_len`.
-   - `format_transaction` aligns postings with the `EntryWidths` of the
+   - `format_transaction` writes the parts of the title separated by one
+     space, like hledger, and aligns postings with the `EntryWidths` of the
      transaction; `extend_entry` writes each amount part aligned by its
      decimals, and the comments are aligned after the widest last amount.
 3. `push_spaces` writes padding with `Vec::resize`.

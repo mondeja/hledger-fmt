@@ -634,8 +634,13 @@ tag foo
 // https://github.com/mondeja/hledger-fmt/issues/40
 #[test]
 fn transaction_with_multi_spaced_description() {
-    assert_noop_format(
+    // the description is kept, separated from the date by one space
+    assert_format(
         r#"2025-10-10  Description after two spaces
+    assets:A   10 EUR
+    assets:B  -10 EUR
+"#,
+        r#"2025-10-10 Description after two spaces
     assets:A   10 EUR
     assets:B  -10 EUR
 "#,
@@ -649,7 +654,7 @@ fn transaction_with_multi_spaced_description_and_valid_comment() {
     assets:A   10 EUR
     assets:B  -10 EUR
 "#,
-        r#"2025-10-10               Description after multiple spaces  ; comment
+        r#"2025-10-10 Description after multiple spaces  ; comment
     assets:A   10 EUR
     assets:B  -10 EUR
 "#,
@@ -660,10 +665,127 @@ fn transaction_with_multi_spaced_description_and_valid_comment() {
     assets:A   10 EUR
     assets:B  -10 EUR
 "#,
-        r#"2025-10-10        Description after multiple spaces  ; comment
+        r#"2025-10-10 Description after multiple spaces  ; comment
     assets:A   10 EUR
     assets:B  -10 EUR
 "#,
+    );
+}
+
+#[test]
+fn transaction_title_parts_separated_by_one_space() {
+    // like hledger, the date, status, code and description are separated by
+    // one space and the description is trimmed, keeping its inner spaces
+    assert_format(
+        "2025-10-01   * (123)   Description   with   inner   spaces\x20\x20\x20
+    a  1
+    b
+
+2025-10-02=2025-10-03\t!\t(code)Payee | note
+    a  1
+    b
+
+2025-10-03 *Status next to description
+    a  1
+    b
+
+2025-10-04  *\x20\x20
+    a  1
+    b
+",
+        "2025-10-01 * (123) Description   with   inner   spaces
+    a  1
+    b
+
+2025-10-02=2025-10-03 ! (code) Payee | note
+    a  1
+    b
+
+2025-10-03 * Status next to description
+    a  1
+    b
+
+2025-10-04 *
+    a  1
+    b
+",
+    );
+}
+
+#[test]
+fn transaction_title_status_next_to_parenthesis() {
+    // hledger only reads a code after whitespace, so a status followed by
+    // `(` is followed by the description, and a space would make it a code
+    assert_format(
+        "2025-10-05  *(not a code) description
+    a  1
+    b
+",
+        "2025-10-05 *(not a code) description
+    a  1
+    b
+",
+    );
+}
+
+#[test]
+fn transaction_title_code_without_closing_parenthesis() {
+    // kept in the description, not to lose it
+    assert_format(
+        "2025-10-06    (unclosed code
+    a  1
+    b
+",
+        "2025-10-06 (unclosed code
+    a  1
+    b
+",
+    );
+}
+
+#[test]
+fn transaction_title_not_starting_with_date() {
+    // periodic transactions need two spaces between the period expression
+    // and the description, so only their spaces at the end are removed, like
+    // the ones of auto posting rules
+    assert_format(
+        "~ monthly  from 2025    rent\x20\x20\x20
+    a  1
+    b
+
+=   expenses:food\x20\x20\x20
+    a  *2
+",
+        "~ monthly  from 2025    rent
+    a  1
+    b
+
+=   expenses:food
+    a  *2
+",
+    );
+
+    // a date followed by other character than ASCII whitespace is kept as is
+    assert_noop_format(
+        "2025-10-07\u{a0}  non-breaking   space
+    a  1
+    b
+",
+    );
+}
+
+#[test]
+fn transaction_title_normalized_aligns_entry_comments() {
+    // entry comments are aligned with the comment of the formatted title
+    assert_format(
+        "2025-10-08    long   title  ; title comment
+    a  1  ; entry comment
+    b
+",
+        "2025-10-08 long   title  ; title comment
+    a  1                 ; entry comment
+    b
+",
     );
 }
 

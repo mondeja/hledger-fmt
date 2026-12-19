@@ -5,7 +5,7 @@ use crate::Vec;
 use crate::byte_str::ByteStr;
 use crate::parser::{
     errors::SyntaxError, Directive, DirectiveNode, EntryWidths, IndentedComment, InlineComment,
-    JournalSink, TransactionEntry, TransactionNode,
+    JournalSink, TransactionEntry, TransactionNode, TransactionTitle,
 };
 #[cfg(test)]
 use crate::parser::{JournalCstNode, JournalFile};
@@ -127,7 +127,7 @@ impl<'a> JournalSink<'a> for FormatterSink<'_> {
     #[inline]
     fn transaction(
         &mut self,
-        title: ByteStr<'a>,
+        title: TransactionTitle<'a>,
         title_comment: Option<InlineComment<'a>>,
         entries: &mut Vec<TransactionNode<'a>>,
         first_entry_indent: u16,
@@ -272,23 +272,36 @@ fn format_directives_group(
 #[inline]
 fn format_transaction(
     buffer: &mut Vec<u8>,
-    title: &ByteStr,
+    title: &TransactionTitle,
     title_comment: Option<&InlineComment>,
     entries: &[TransactionNode],
     first_entry_indent: u16,
     widths: &EntryWidths,
     entry_spacing: usize,
 ) {
-    buffer.extend_from_slice(title);
+    // the parts of the title separated by one space, like hledger does
+    let title_start = buffer.len();
+    buffer.extend_from_slice(&title.date);
+    if let Some(status) = title.status {
+        buffer.push(b' ');
+        buffer.push(status as u8);
+    }
+    if let Some(code) = &title.code {
+        buffer.push(b' ');
+        buffer.extend_from_slice(code);
+    }
+    if !title.description.is_empty() {
+        buffer.push(b' ');
+        buffer.extend_from_slice(&title.description);
+    }
+    let title_chars_count = crate::byte_str::utf8_chars_count(&buffer[title_start..]);
+
     if let Some(comment) = title_comment {
         push_spaces(buffer, 2);
         buffer.push(comment.prefix as u8);
         buffer.extend_from_slice(&comment.content);
     }
     buffer.push(b'\n');
-
-    // Cache title_chars_count outside the loop since title doesn't change
-    let title_chars_count = title.chars_count();
 
     for entry in entries {
         match entry {

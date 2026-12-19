@@ -50,7 +50,7 @@ pub enum JournalCstNode<'a> {
     /// ```
     Transaction {
         /// Transaction title
-        title: ByteStr<'a>,
+        title: TransactionTitle<'a>,
         /// Transaction title comment
         title_comment: Option<InlineComment<'a>>,
         /// Transaction entries
@@ -125,6 +125,32 @@ pub enum DirectiveNode<'a> {
     Directive(Directive<'a>),
     Subdirective(ByteStr<'a>), // includes comments after the subdirective content
     SingleLineComment(IndentedComment<'a>),
+}
+
+/// Status mark of a transaction
+#[repr(u8)]
+#[derive(Clone, Copy)]
+#[cfg_attr(any(test, feature = "tracing"), derive(Debug, PartialEq))]
+pub enum TransactionStatus {
+    /// '*'
+    Cleared = b'*',
+    /// '!'
+    Pending = b'!',
+}
+
+/// Parts of a transaction title, to write them separated by one space like
+/// hledger does: `DATE[=DATE2] [STATUS] [(CODE)] [DESCRIPTION]`
+#[cfg_attr(any(test, feature = "tracing"), derive(Debug, PartialEq))]
+pub struct TransactionTitle<'a> {
+    /// Date and secondary date, or the whole title when it doesn't start
+    /// with a date followed by whitespace, which is kept as is
+    pub date: ByteStr<'a>,
+    /// Status mark, none when the transaction is unmarked
+    pub status: Option<TransactionStatus>,
+    /// Code with its parentheses
+    pub code: Option<ByteStr<'a>>,
+    /// Description, empty when there is none
+    pub description: ByteStr<'a>,
 }
 
 /// A transaction entry
@@ -258,7 +284,7 @@ pub(crate) trait JournalSink<'a> {
     fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: u16);
     fn transaction(
         &mut self,
-        title: ByteStr<'a>,
+        title: TransactionTitle<'a>,
         title_comment: Option<InlineComment<'a>>,
         entries: &mut Vec<TransactionNode<'a>>,
         first_entry_indent: u16,
@@ -301,7 +327,7 @@ impl<'a> JournalSink<'a> for JournalFile<'a> {
     #[allow(clippy::drain_collect)]
     fn transaction(
         &mut self,
-        title: ByteStr<'a>,
+        title: TransactionTitle<'a>,
         title_comment: Option<InlineComment<'a>>,
         entries: &mut Vec<TransactionNode<'a>>,
         first_entry_indent: u16,
@@ -353,7 +379,7 @@ impl<'a> JournalSink<'a> for DiscardSink {
     #[inline]
     fn transaction(
         &mut self,
-        _title: ByteStr<'a>,
+        _title: TransactionTitle<'a>,
         _title_comment: Option<InlineComment<'a>>,
         _entries: &mut Vec<TransactionNode<'a>>,
         _first_entry_indent: u16,
@@ -1001,38 +1027,94 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
     )
 )]
 fn parse_transaction_title<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
-    let line_length = line.len();
-    let mut end = 0;
-    let mut comment_prefix = None;
-    // TODO: handle title + description to standarize?
-    while end < line_length {
-        let c = line[end];
-        end += 1;
-        // '#' only opens a comment at the start of a line, so inside a
-        // transaction title it is part of the description
-        if c == b';' {
-            comment_prefix = Some(CommentPrefix::Semicolon);
-            break;
-        }
-    }
+    // '#' only opens a comment at the start of a line, so inside a
+    // transaction title it is part of the description
+    let comment_prefix_pos = memchr::memchr(b';', line);
 
-    let original_end = end;
-
-    if comment_prefix.is_some() {
-        // go backwards to not include the comment prefix nor the spaces
-        // before it in the title, whatever follows the prefix
+    // the spaces before the comment or at the end are not part of the title
+    let mut end = comment_prefix_pos.unwrap_or(line.len());
+    while end > 0 && line[end - 1].is_ascii_whitespace() {
         end -= 1;
-        while end > 0 && (line[end - 1] == b' ' || line[end - 1] == b'\t') {
-            end -= 1;
+    }
+    data.transaction_title_byte_end = data.transaction_title_byte_start + end;
+
+    if let Some(pos) = comment_prefix_pos {
+        data.transaction_title_comment = Some(InlineComment {
+            content: ByteStr::from(&line[pos + 1..]),
+            prefix: CommentPrefix::Semicolon,
+        });
+    }
+}
+
+#[inline(always)]
+const fn is_date_char(c: u8) -> bool {
+    c.is_ascii_digit() || c == b'-' || c == b'/' || c == b'.' || c == b'='
+}
+
+#[inline(always)]
+fn trim_start_whitespace(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|c| !c.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    &bytes[start..]
+}
+
+/// Split a transaction title in its parts like hledger reads them (see
+/// `transactionp`, `statusp` and `codep` in hledger's source): the date and
+/// secondary date, followed by whitespace, an optional status mark, an
+/// optional code in parentheses after whitespace, and the description.
+///
+/// Titles that don't start with a date followed by whitespace, like the
+/// ones of periodic transactions and auto posting rules, are kept as is.
+fn split_transaction_title(title: &[u8]) -> TransactionTitle<'_> {
+    let date_end = title
+        .iter()
+        .position(|&c| !is_date_char(c))
+        .unwrap_or(title.len());
+    if !title.first().is_some_and(u8::is_ascii_digit)
+        || (date_end < title.len() && !title[date_end].is_ascii_whitespace())
+    {
+        return TransactionTitle {
+            date: ByteStr::from(title),
+            status: None,
+            code: None,
+            description: ByteStr::from(&title[title.len()..]),
+        };
+    }
+
+    let mut rest = trim_start_whitespace(&title[date_end..]);
+
+    // a code needs whitespace before it, so after a status mark followed by
+    // `(` there is no code and the description must stay next to the mark
+    let mut status = None;
+    if rest.get(1) != Some(&b'(') {
+        status = match rest.first() {
+            Some(b'*') => Some(TransactionStatus::Cleared),
+            Some(b'!') => Some(TransactionStatus::Pending),
+            _ => None,
+        };
+        if status.is_some() {
+            rest = trim_start_whitespace(&rest[1..]);
         }
     }
 
-    data.transaction_title_byte_end = data.transaction_title_byte_start + end;
-    if comment_prefix.is_none() {
-        return;
+    // without the closing parenthesis hledger raises an error, so keep it
+    // in the description
+    let mut code = None;
+    if rest.first() == Some(&b'(') {
+        if let Some(close) = memchr::memchr(b')', rest) {
+            code = Some(ByteStr::from(&rest[..=close]));
+            rest = trim_start_whitespace(&rest[close + 1..]);
+        }
     }
-    data.transaction_title_comment =
-        parse_inline_comment(line, line_length, original_end, comment_prefix);
+
+    TransactionTitle {
+        date: ByteStr::from(&title[..date_end]),
+        status,
+        code,
+        description: ByteStr::from(rest),
+    }
 }
 
 #[cfg_attr(
@@ -1059,8 +1141,9 @@ fn save_transaction<'a, S: JournalSink<'a>>(
     sink: &mut S,
     bytes: &'a [u8],
 ) {
-    let title =
-        ByteStr::from(&bytes[data.transaction_title_byte_start..data.transaction_title_byte_end]);
+    let title = split_transaction_title(
+        &bytes[data.transaction_title_byte_start..data.transaction_title_byte_end],
+    );
     sink.transaction(
         title,
         data.transaction_title_comment.take(),
