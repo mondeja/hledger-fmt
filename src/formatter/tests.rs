@@ -929,6 +929,22 @@ fn non_whitespace(content: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn entry_values_longer_than_u16_max_bytes() {
+    // positions inside entry values were stored as u16, so values longer
+    // than 65,535 bytes were cut inside characters and lost content
+    let content = format!(
+        "2026-01-01 x\n    a  1 {} = 2 B\n    b\n",
+        "€".repeat(30_000)
+    );
+    let formatted = format_content(&parse_content(content.as_bytes()).unwrap());
+    assert!(
+        core::str::from_utf8(&formatted).is_ok(),
+        "formatted content must be valid UTF-8"
+    );
+    assert!(non_whitespace(content.as_bytes()) == non_whitespace(&formatted));
+}
+
+#[test]
 fn corpus_formatting_invariants() {
     let mut paths: Vec<_> = std::fs::read_dir("fuzz/corpus")
         .unwrap()

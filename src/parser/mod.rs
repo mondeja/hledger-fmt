@@ -1434,17 +1434,18 @@ unsafe fn maybe_start_with_directive(line: &[u8]) -> Option<&[u8]> {
 /// with their size in unit and decimal parts.
 #[derive(Default)]
 pub(crate) struct EntryValueParser {
-    // Using u16 for positions within entry value (max 65,535 chars - more than sufficient)
-    first_part_value_start: u16,
-    first_part_value_end: u16,
-    first_separator_start: u16,
-    first_separator_end: u16,
-    second_part_value_start: u16,
-    second_part_value_end: u16,
-    second_separator_start: u16,
-    second_separator_end: u16,
-    third_part_value_start: u16,
-    third_part_value_end: u16,
+    // Using u32 for positions within entry value, as u16 positions wrap for
+    // values longer than 65,535 bytes, cutting characters and dropping content
+    first_part_value_start: u32,
+    first_part_value_end: u32,
+    first_separator_start: u32,
+    first_separator_end: u32,
+    second_part_value_start: u32,
+    second_part_value_end: u32,
+    second_separator_start: u32,
+    second_separator_end: u32,
+    third_part_value_start: u32,
+    third_part_value_end: u32,
 }
 
 pub(crate) struct EntryValueParserReturn<'a> {
@@ -1493,9 +1494,9 @@ impl EntryValueParser {
     #[inline]
     fn update_first_part_value(&mut self, end: usize) {
         if self.first_part_value_start == 0 && self.first_part_value_end == 0 {
-            self.first_part_value_start = (end - 1) as u16;
+            self.first_part_value_start = (end - 1) as u32;
         }
-        self.first_part_value_end = end as u16;
+        self.first_part_value_end = end as u32;
     }
 
     #[inline]
@@ -1506,17 +1507,17 @@ impl EntryValueParser {
     #[inline]
     fn update_first_separator(&mut self, end: usize) {
         if self.first_separator_start == 0 && self.first_separator_end == 0 {
-            self.first_separator_start = (end - 1) as u16;
+            self.first_separator_start = (end - 1) as u32;
         }
-        self.first_separator_end = end as u16;
+        self.first_separator_end = end as u32;
     }
 
     #[inline]
     fn update_second_part_value(&mut self, end: usize) {
         if self.second_part_value_start == 0 && self.second_part_value_end == 0 {
-            self.second_part_value_start = (end - 1) as u16;
+            self.second_part_value_start = (end - 1) as u32;
         }
-        self.second_part_value_end = end as u16;
+        self.second_part_value_end = end as u32;
     }
 
     #[inline]
@@ -1527,17 +1528,17 @@ impl EntryValueParser {
     #[inline]
     fn update_second_separator(&mut self, end: usize) {
         if self.second_separator_start == 0 && self.second_separator_end == 0 {
-            self.second_separator_start = (end - 1) as u16;
+            self.second_separator_start = (end - 1) as u32;
         }
-        self.second_separator_end = end as u16;
+        self.second_separator_end = end as u32;
     }
 
     #[inline]
     fn update_third_part_value(&mut self, end: usize) {
         if self.third_part_value_start == 0 && self.third_part_value_end == 0 {
-            self.third_part_value_start = (end - 1) as u16;
+            self.third_part_value_start = (end - 1) as u32;
         }
-        self.third_part_value_end = end as u16;
+        self.third_part_value_end = end as u32;
     }
 
     /// Extend the third part of the value until the end of the value,
@@ -1545,13 +1546,13 @@ impl EntryValueParser {
     #[cold]
     fn keep_rest_in_third_part_value(&mut self, value: &[u8], from: usize) {
         if self.third_part_value_start == 0 && self.third_part_value_end == 0 {
-            self.third_part_value_start = from as u16;
+            self.third_part_value_start = from as u32;
         }
         let mut end = value.len();
         while end > from && value[end - 1].is_ascii_whitespace() {
             end -= 1;
         }
-        self.third_part_value_end = self.third_part_value_end.max(end as u16);
+        self.third_part_value_end = self.third_part_value_end.max(end as u32);
     }
 
     pub(crate) fn parse<'a>(&mut self, value: &'a [u8]) -> EntryValueParserReturn<'a> {

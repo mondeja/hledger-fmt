@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Bug fixes
+
+- Fix entry values longer than 65,535 bytes being cut inside characters,
+  dropping content.
+
 ## 2026-12-19 - [0.3.10]
 
 ### Bug fixes
