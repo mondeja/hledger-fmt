@@ -57,7 +57,7 @@ jobs:
         runs-on:
           - ubuntu-latest
           - ubuntu-24.04-arm
-          - macos-14 # ARM
+          - macos-15 # ARM
           - macos-15-intel # X86
           - windows-latest
     steps:
@@ -118,7 +118,7 @@ jobs:
       - name: Download MacOS ARM artifact
         uses: actions/download-artifact@v4
         with:
-          name: macos-14-build
+          name: macos-15-build
           path: ./build/mac-arm64
       - name: Download MacOS X86 artifact
         uses: actions/download-artifact@v4
