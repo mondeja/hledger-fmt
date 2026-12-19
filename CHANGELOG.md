@@ -8,6 +8,27 @@
 
 - Fix `#` inside transaction descriptions being treated as a comment.
 - Fix `;` comments not followed by a space being kept in transaction titles.
+- Fix single character entry values and names at the end of the line being
+  dropped, like `5` in `expenses:food  5`.
+- Fix tabs indenting entries being kept inside entry names.
+- Don't treat a single tab between an entry name and its value as a
+  separator, as hledger doesn't. Two or more spaces or tabs are needed.
+- Don't add `end comment` to multiline comments that reach the end of the
+  file, as it is optional for hledger.
+- Fix empty lines inside multiline comments being duplicated before the
+  comment on each format.
+- Fix content after a third part of an entry value being dropped.
+- Fix transactions being dropped, merged or reordered when a directive, a
+  transaction or a multiline comment starts just after them without an empty
+  line between.
+- Fix carriage returns at the end of lines being kept when there were more
+  than one or the content did not end with a newline.
+- Fix entry value parts without numbers, like `EUR` in `a  EUR`, being joined
+  to the previous text.
+- Indent single line comments of tab indented transactions without entries
+  instead of moving them out of the transaction.
+- Fix trailing whitespace of entry values with unclosed quotes being removed
+  one character on each format instead of at once.
 
 ## 2026-05-15 - [0.3.9]
 

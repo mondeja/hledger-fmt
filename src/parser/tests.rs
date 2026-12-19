@@ -98,17 +98,20 @@ fn multiline_comment() {
         "comment\ncontent\nend comment",
         vec![JournalCstNode::MultilineComment {
             content: "content\n".into(),
+            ended: true,
         }],
     );
 }
 
 #[test]
 fn multiline_comment_not_ended() {
-    // Hledger v1.40 traits not ended multiline comments as a multiline comment
+    // Hledger treats not ended multiline comments at the end of the file as
+    // multiline comments
     assert_journal(
         "comment\ncontent",
         vec![JournalCstNode::MultilineComment {
             content: "content".into(),
+            ended: false,
         }],
     );
 }
