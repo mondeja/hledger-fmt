@@ -18,7 +18,7 @@ jobs:
       matrix:
         job: [prek, lychee, cargo-machete]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Setup Rust
         if: matrix.job == 'cargo-machete'
         uses: hecrj/setup-rust-action@v2
@@ -27,10 +27,10 @@ jobs:
           profile: minimal
       - name: Set up Python
         if: matrix.job == 'prek'
-        uses: j178/prek-action@v1
+        uses: j178/prek-action@v3.1.2
       - name: Restore lychee cache
         if: matrix.job == 'lychee'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .lycheecache
           key: cache-lychee-${{ github.sha }}
@@ -64,7 +64,7 @@ jobs:
           - fast # optimized for speed
           - small # optimized for size, compressed with UPX
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Setup Rust
         uses: hecrj/setup-rust-action@v2
         with:
@@ -111,7 +111,7 @@ jobs:
         if: ${{ matrix.variant == 'small' && !startsWith(matrix.runs-on, 'macos') }}
         shell: bash
         run: upx --best --lzma ${{ steps.build.outputs.path }}/hledger-fmt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.runs-on }}-${{ matrix.variant }}-build
           path: ./${{ steps.build.outputs.path }}/hledger-fmt
@@ -124,7 +124,7 @@ jobs:
     needs: build
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: "*-build"
           path: ./build
@@ -166,7 +166,7 @@ jobs:
       - name: Remove build directories
         run: rm -rf build
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist
           path: ./dist
@@ -182,14 +182,14 @@ jobs:
           - macos-latest
           - windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Setup Rust
         uses: hecrj/setup-rust-action@v2
         with:
           rust-version: stable
           profile: minimal
       - name: Cache dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -205,7 +205,7 @@ jobs:
       - name: Run with tracing
         run: cargo run --features tracing -- --trace-file trace.log --exit-zero-on-changes
       - name: Upload trace log
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: trace-log-${{ matrix.runs-on }}
           path: trace.log
@@ -222,7 +222,7 @@ jobs:
     name: Test release
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Setup Rust
         uses: hecrj/setup-rust-action@v2
         with:
@@ -244,7 +244,7 @@ jobs:
     needs: test-release
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Setup Rust
         uses: hecrj/setup-rust-action@v2
         with:
@@ -268,19 +268,19 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Get tag metadata
         id: tag
         run: |
           TAG_TITLE=${GITHUB_REF#refs/*/}
           echo "title=$TAG_TITLE" >> $GITHUB_OUTPUT
       - name: Download distribution
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: dist
           path: ./dist
       - name: Create release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
