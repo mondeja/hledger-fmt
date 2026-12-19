@@ -93,7 +93,7 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
                 indent,
                 ..
             }) => {
-                spaces::extend(buffer, *indent as usize);
+                push_spaces(buffer, *indent as usize);
                 buffer.push(*prefix as u8);
                 buffer.extend_from_slice(content);
                 buffer.push(b'\n');
@@ -132,7 +132,7 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
                             buffer.extend_from_slice(content);
 
                             if let Some(comment) = comment {
-                                spaces::extend(
+                                push_spaces(
                                     buffer,
                                     2 + *max_name_content_len as usize
                                         - *name_chars_count as usize
@@ -144,7 +144,7 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
                             buffer.push(b'\n');
                         }
                         DirectiveNode::Subdirective(content) => {
-                            spaces::extend(buffer, 2);
+                            push_spaces(buffer, 2);
                             buffer.extend_from_slice(content);
                             buffer.push(b'\n');
                         }
@@ -153,7 +153,7 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
                             prefix,
                             ..
                         }) => {
-                            spaces::extend(buffer, *max_name_content_len as usize + 3);
+                            push_spaces(buffer, *max_name_content_len as usize + 3);
                             buffer.push(*prefix as u8);
                             buffer.extend_from_slice(content);
                             buffer.push(b'\n');
@@ -178,7 +178,7 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
             } => {
                 buffer.extend_from_slice(title);
                 if let Some(comment) = title_comment {
-                    spaces::extend(buffer, 2);
+                    push_spaces(buffer, 2);
                     buffer.push(comment.prefix as u8);
                     buffer.extend_from_slice(&comment.content);
                 }
@@ -244,7 +244,7 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
                                 } else {
                                     comment_separation
                                 };
-                                spaces::extend(buffer, n_spaces);
+                                push_spaces(buffer, n_spaces);
                                 buffer.push(comment.prefix as u8);
                                 buffer.extend_from_slice(&comment.content);
                             } else {
@@ -270,7 +270,7 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
                             prefix,
                             ..
                         }) => {
-                            spaces::extend(buffer, *first_entry_indent as usize);
+                            push_spaces(buffer, *first_entry_indent as usize);
                             buffer.push(*prefix as u8);
                             buffer.extend_from_slice(content);
                             buffer.push(b'\n');
@@ -306,7 +306,7 @@ fn extend_entry(
     max_entry_value_third_part_before_decimals_len: u16,
     entry_spacing: usize,
 ) {
-    spaces::extend(buffer, first_entry_indent as usize);
+    push_spaces(buffer, first_entry_indent as usize);
     buffer.extend_from_slice(&entry.name);
     if !entry.value_first_part_before_decimals.is_empty()
         || !entry.value_first_part_after_decimals.is_empty()
@@ -315,7 +315,7 @@ fn extend_entry(
             - entry.name_chars_count as usize
             + max_entry_value_first_part_before_decimals_len as usize
             - entry.value_first_part_before_decimals_chars_count as usize;
-        spaces::extend(buffer, n_spaces);
+        push_spaces(buffer, n_spaces);
     }
     buffer.extend_from_slice(&entry.value_first_part_before_decimals);
     buffer.extend_from_slice(&entry.value_first_part_after_decimals);
@@ -323,7 +323,7 @@ fn extend_entry(
     if !entry.value_first_separator.is_empty() {
         let n_spaces = entry_spacing + max_entry_value_first_part_after_decimals_len as usize
             - entry.value_first_part_after_decimals_chars_count as usize;
-        spaces::extend(buffer, n_spaces);
+        push_spaces(buffer, n_spaces);
     }
     buffer.extend_from_slice(&entry.value_first_separator);
     if !entry.value_second_part_before_decimals.is_empty()
@@ -334,7 +334,7 @@ fn extend_entry(
             - value_first_separator_len
             + max_entry_value_second_part_before_decimals_len as usize
             - entry.value_second_part_before_decimals_chars_count as usize;
-        spaces::extend(buffer, n_spaces);
+        push_spaces(buffer, n_spaces);
     }
     buffer.extend_from_slice(&entry.value_second_part_before_decimals);
     buffer.extend_from_slice(&entry.value_second_part_after_decimals);
@@ -342,7 +342,7 @@ fn extend_entry(
     if !entry.value_second_separator.is_empty() {
         let n_spaces = entry_spacing + max_entry_value_second_part_after_decimals_len as usize
             - entry.value_second_part_after_decimals_chars_count as usize;
-        spaces::extend(buffer, n_spaces);
+        push_spaces(buffer, n_spaces);
     }
     buffer.extend_from_slice(&entry.value_second_separator);
     if !entry.value_third_part_before_decimals.is_empty()
@@ -353,18 +353,14 @@ fn extend_entry(
             - value_second_separator_len
             + max_entry_value_third_part_before_decimals_len as usize
             - entry.value_third_part_before_decimals_chars_count as usize;
-        spaces::extend(buffer, n_spaces);
+        push_spaces(buffer, n_spaces);
     }
     buffer.extend_from_slice(&entry.value_third_part_before_decimals);
     buffer.extend_from_slice(&entry.value_third_part_after_decimals);
 }
 
-mod spaces {
-    use crate::Vec;
-
-    /// Append `n` spaces to the buffer
-    #[inline(always)]
-    pub fn extend(buffer: &mut Vec<u8>, n: usize) {
-        buffer.resize(buffer.len() + n, b' ');
-    }
+/// Append `n` spaces to the buffer
+#[inline(always)]
+fn push_spaces(buffer: &mut Vec<u8>, n: usize) {
+    buffer.resize(buffer.len() + n, b' ');
 }
