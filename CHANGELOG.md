@@ -7,6 +7,24 @@
 - Fix entry values longer than 65,535 bytes being cut inside characters,
   dropping content.
 
+### Enhancements
+
+- Format journals while parsing them, block by block, instead of building the
+  tree of the whole journal first. Big journals are formatted about 40% faster
+  from the CLI, allocating about 75% less memory.
+- Walk directories about 3 times faster, taking the type of each entry from the
+  directory listing instead of querying the file system.
+- Write the formatted content to STDOUT as bytes, without converting it to a
+  string first.
+- Don't validate again as UTF-8 the strings returned by `format_journal` and
+  `format_journal_with_options` in release builds.
+- Count the characters of each part of the transaction entries only once.
+
+### Changes
+
+- The `bench` feature exposes `parse_journal_bytes` to benchmark the parser,
+  instead of `parse_content` and `format_parsed_journal`.
+
 ## 2026-12-19 - [0.3.10]
 
 ### Bug fixes
