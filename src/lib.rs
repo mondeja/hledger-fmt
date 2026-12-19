@@ -10,10 +10,10 @@
 extern crate alloc;
 
 #[cfg(not(feature = "std"))]
-pub(crate) use alloc::{boxed::Box, format, string::String, vec::Vec};
+pub(crate) use alloc::{format, string::String, vec::Vec};
 
 #[cfg(feature = "std")]
-pub(crate) use std::{boxed::Box, format, string::String, vec::Vec};
+pub(crate) use std::{format, string::String, vec::Vec};
 
 mod byte_str;
 #[doc(hidden)]

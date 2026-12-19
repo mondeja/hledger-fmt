@@ -1,4 +1,4 @@
-use crate::{Box, Vec};
+use crate::Vec;
 
 pub mod errors;
 #[cfg(test)]
@@ -202,7 +202,7 @@ impl EntryWidths {
 /// A transaction entry or a single line comment
 #[cfg_attr(any(test, feature = "tracing"), derive(Debug, PartialEq))]
 pub enum TransactionNode<'a> {
-    TransactionEntry(Box<TransactionEntry<'a>>),
+    TransactionEntry(TransactionEntry<'a>),
     SingleLineComment(IndentedComment<'a>),
 }
 
@@ -278,8 +278,10 @@ impl<'a> JournalSink<'a> for JournalFile<'a> {
 
     #[inline]
     fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: u16) {
+        // copy the nodes, so the parser keeps the vector capacity for the
+        // next group instead of growing a new vector from zero
         self.push(JournalCstNode::DirectivesGroup {
-            nodes: core::mem::take(nodes),
+            nodes: nodes.drain(..).collect(),
             max_name_content_len,
         });
     }
@@ -296,7 +298,9 @@ impl<'a> JournalSink<'a> for JournalFile<'a> {
         self.push(JournalCstNode::Transaction {
             title,
             title_comment,
-            entries: core::mem::take(entries),
+            // copy the entries, so the parser keeps the vector capacity for
+            // the next transaction instead of growing a new vector from zero
+            entries: entries.drain(..).collect(),
             first_entry_indent,
             widths,
         });
@@ -957,7 +961,7 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
     data.entry_widths.update(&entry);
     data.transaction_has_no_comment_entries = true;
     data.transaction_entries
-        .push(TransactionNode::TransactionEntry(Box::new(entry)));
+        .push(TransactionNode::TransactionEntry(entry));
 }
 
 #[cfg_attr(
