@@ -131,9 +131,9 @@ output is discarded.
 3. `push_spaces` writes padding with `Vec::resize`.
 4. `push_newline` ends the lines with LF or CRLF, depending on the
    `EndOfLine` of the options, set by the `HLEDGER_FMT_END_OF_LINE`
-   environment variable: by default (`Auto`), like the first line of the
-   journal (`ends_lines_with_crlf`). The content of multiline comments is kept
-   as it is, with its line endings.
+   environment variable or the `--end-of-line` option of the CLI: by default
+   (`Auto`), like the first line of the journal (`ends_lines_with_crlf`). The
+   content of multiline comments is kept as it is, with its line endings.
 
 The CLI uses `format_bytes_if_changed` instead, which returns nothing when the
 formatted content is the same as the content. While they are the same, the
@@ -151,13 +151,26 @@ re-scans slices to compute display widths.
   handles input discovery (walking directories with the entry types of the
   directory listing), diffing, writing the formatted output as bytes and exit
   codes.
+- **Configuration (`src/config.rs`)** – the `env_config!` macro of
+  `src/lib.rs` reads the configuration environment variables,
+  `HLEDGER_FMT_ENTRY_SPACING` and `HLEDGER_FMT_END_OF_LINE`, at compile time
+  and, with the `env` feature, at run time, which takes precedence.
+  `src/config.rs` checks their values: the build script includes it to make
+  the build fail with invalid values, and the CLI uses it to exit with code 64
+  when they are read at run time, unless the `--entry-spacing` and
+  `--end-of-line` options replace them. The library uses 2 spaces between
+  entry columns at least, as hledger needs them between account names and
+  amounts.
 - **Diffs (`src/diff.rs`, `diff` feature)** – as formatting only changes
   whitespace and keeps the lines that are not blank in the same order, the
   lines of a journal and its formatted content are aligned in one pass,
   pairing in order the lines that are not blank and the blank lines between
-  them, instead of searching for the shortest diff. The CLI prints all the
-  lines, each one after the sign of its change, and the consecutive changes
-  as their deleted lines before their inserted lines.
+  them, instead of searching for the shortest diff. The consecutive changes
+  are visited as their deleted lines before their inserted lines. In the same
+  pass, the changes are grouped with up to 3 equal lines around them in the
+  hunks of the unified diffs that the CLI prints. Each hunk keeps the ranges
+  of bytes of its changes, to print its lines when it ends without aligning
+  them again.
 - **Included files (`src/cli/include.rs`)** – when the parser reads an
   `include` directive, the sink of the CLI finds the included files like
   hledger 2.0 does: relative to the directory of the including file, expanding
@@ -194,13 +207,13 @@ re-scans slices to compute display widths.
 - **`bench` feature** – exposes `parse_journal_bytes`, which parses with a sink
   that discards the nodes, to benchmark the parser alone.
 - **Tests**
-  - Unit tests live alongside parser/formatter logic. In tests, `parse_content`
-    collects the nodes into a `JournalFile` (`Vec<JournalCstNode>`), and the
-    formatter tests check that formatting that tree and formatting while
-    parsing give the same output.
+  - Unit tests live alongside parser/formatter logic. In the parser tests,
+    `parse_content` collects the nodes into a `JournalFile`
+    (`Vec<JournalCstNode>`). The formatter tests format while parsing, with
+    `format_bytes`, like the library and the CLI.
   - `formatting_fuzz_corpus_is_idempotent_and_only_changes_whitespace` checks
     that formatting the files of `fuzz/corpus` is idempotent and only changes
-    whitespace, and that formatting them while parsing gives the same output.
+    whitespace.
   - CLI tests in `src/cli/tests.rs`, and documentation tests in the `tests/`
     crate.
 - **Fuzzing (`fuzz/`)** – `fuzz_parse`, `fuzz_format`, `fuzz_roundtrip` and

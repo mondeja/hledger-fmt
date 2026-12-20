@@ -65,6 +65,49 @@ fn assert_contains_journal(value: &str, expected_journal_substring: &str) {
     );
 }
 
+/// Major and minor version of git, if it is installed, which is
+/// required in CI, where the test fails without it, otherwise it is
+/// skipped with a warning
+fn git_version() -> Option<(u32, u32)> {
+    use std::io::Write;
+
+    if let Ok(output) = std::process::Command::new("git").arg("--version").output() {
+        // like `git version 2.53.0` or `git version 2.53.0.windows.1`
+        let output = String::from_utf8_lossy(&output.stdout);
+        let version = output.split_whitespace().nth(2).unwrap_or_default();
+        let mut numbers = version.split('.').map(|number| number.parse().unwrap_or(0));
+        return Some((numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)));
+    }
+    let ci = std::env::var("CI").is_ok_and(|ci| !ci.is_empty() && ci != "false");
+    assert!(!ci, "git is required to run the tests in CI");
+    // the output of the print macros is captured by the tests
+    let _ = writeln!(
+        std::io::stderr(),
+        "warning: git is not installed, skipping the tests that run it"
+    );
+    None
+}
+
+/// Run git in a directory, without the system and global configurations
+fn git(dir: &std::path::Path, args: &[&str]) -> Vec<u8> {
+    let no_config = dir.join("nonexistent-config");
+    let output = std::process::Command::new("git")
+        .arg("-c")
+        .arg(format!("core.excludesFile={}", no_config.display()))
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &no_config)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
 /// When no argument is passed and there are no journal files in the current
 /// directory nor its subdirectories, hledger-fmt prints help and exits with
 /// error code.
@@ -74,11 +117,56 @@ fn no_args_and_no_journals_prints_help() {
     let mut cmd = init_cmd(&dir);
 
     let output = cmd.output().unwrap();
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(66));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(
         "No hledger journal files found in the current directory nor its subdirectories."
     ))
+}
+
+/// Wrong arguments exit with code 64, instead of the code 2 of clap, which
+/// means that journals were not formatted, and `--help` and `--version` with
+/// code 0
+#[test]
+fn exit_codes_of_arguments() {
+    for (arg, code) in [
+        ("--wrong", 64),
+        ("--stdin-filename", 64),
+        ("--help", 0),
+        ("--version", 0),
+    ] {
+        let output = init_cmd(&tempdir()).arg(arg).output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{arg}");
+        let printed = if code == 0 {
+            &output.stdout
+        } else {
+            &output.stderr
+        };
+        assert!(!printed.is_empty(), "{arg}");
+    }
+}
+
+/// The exit codes of the issues found formatting journals are added, and
+/// paths that don't exist exit with code 66 before formatting
+#[test]
+fn exit_codes_of_issues() {
+    let dir = tempdir();
+    std::fs::write(
+        dir.path().join("unformatted.journal"),
+        "2015-10-16 food\n  expenses:food     $10\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("syntax error.journal"), "  foo\n").unwrap();
+
+    for (args, code) in [
+        (&[][..], 3),
+        (&["--exit-zero-on-changes"], 1),
+        (&["unformatted.journal"], 2),
+        (&["unformatted.journal", "nonexistent.journal"], 66),
+    ] {
+        let output = init_cmd(&dir).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
+    }
 }
 
 /// Walks the current directory and its subdirectories to find hledger journal files.
@@ -102,22 +190,22 @@ fn walks_directory() {
 
     assert_contains_journal(
         &stderr,
-        "=====================
-./subdir/test.hledger
-=====================
-  2015-10-16 food
--   expenses:food     $10
-+   expenses:food  $10",
+        "--- a/subdir/test.hledger
++++ b/subdir/test.hledger
+@@ -1,2 +1,2 @@
+ 2015-10-16 food
+-  expenses:food     $10
++  expenses:food  $10",
     );
 
     assert_contains_journal(
         &stderr,
-        "==============
-./test.journal
-==============
-  2015-10-16 food
--   expenses:food     $10
-+   expenses:food  $10",
+        "--- a/test.journal
++++ b/test.journal
+@@ -1,2 +1,2 @@
+ 2015-10-16 food
+-  expenses:food     $10
++  expenses:food  $10",
     );
 }
 
@@ -135,9 +223,12 @@ fn exit_zero_on_changes_with_changes() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         &stderr,
-        "  2015-10-16 food
--   expenses:food     $10
-+   expenses:food  $10
+        "--- a/test.journal
++++ b/test.journal
+@@ -1,2 +1,2 @@
+ 2015-10-16 food
+-  expenses:food     $10
++  expenses:food  $10
 "
     );
 }
@@ -160,6 +251,144 @@ fn no_diff_prints_formatted_content() {
   expenses:food  $10
 "
     );
+}
+
+/// `--no-diff` prints the journals that are formatted already as they
+/// are, and exits with code 0
+#[test]
+fn no_diff_prints_formatted_journals() {
+    let content = "2015-10-16 food\n  expenses:food  $10\n";
+    let output = init_cmd(&tempdir())
+        .args(["--no-diff", "-"])
+        .write_stdin(content)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), content);
+}
+
+/// All the files and directories passed are formatted
+#[test]
+fn formats_all_files_and_directories_passed() {
+    let dir = tempdir();
+    for subdir in ["a", "b"] {
+        std::fs::create_dir(dir.path().join(subdir)).unwrap();
+    }
+    let files = ["a/a.journal", "b/b.journal", "c.journal"];
+    for file in files {
+        std::fs::write(
+            dir.path().join(file),
+            "2015-10-16 food\n  expenses:food     $10\n",
+        )
+        .unwrap();
+    }
+
+    let output = init_cmd(&dir)
+        .args(["--fix", "a", "b", "c.journal"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    for file in files {
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(file)).unwrap(),
+            "2015-10-16 food\n  expenses:food  $10\n",
+            "{file}"
+        );
+    }
+}
+
+/// STDIN is not formatted with files
+#[test]
+fn stdin_and_files_at_the_same_time() {
+    let dir = tempdir();
+    std::fs::write(
+        dir.path().join("test.journal"),
+        "2015-10-16 food\n  expenses:food     $10\n",
+    )
+    .unwrap();
+
+    for args in [
+        &["-", "test.journal"][..],
+        &["--stdin-filename", "stdin.journal", "test.journal"],
+    ] {
+        let output = init_cmd(&dir)
+            .args(args)
+            .write_stdin("2015-10-16 food\n  expenses:food     $10\n")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(64), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "Cannot read from STDIN and pass files at the same time.\n",
+            "{args:?}"
+        );
+    }
+}
+
+/// Empty STDIN is an empty journal, which is formatted already
+#[test]
+fn empty_stdin() {
+    let output = init_cmd(&tempdir())
+        .args(["--no-diff", "-"])
+        .write_stdin("")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+}
+
+/// `--fix` prints formatted STDIN, which has no file to write, even if
+/// `--stdin-filename` passes its path
+#[test]
+fn fix_stdin() {
+    let dir = tempdir();
+    for args in [
+        &["--fix", "-"][..],
+        &["--fix", "--stdin-filename", "test.journal"],
+    ] {
+        let output = init_cmd(&dir)
+            .args(args)
+            .write_stdin("2015-10-16 food\n  expenses:food     $10\n")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "2015-10-16 food\n  expenses:food  $10\n",
+            "{args:?}"
+        );
+    }
+    assert!(!dir.path().join("test.journal").exists());
+}
+
+/// Files that `--fix` can't write exit with code 4, even with
+/// `--exit-zero-on-changes`
+#[test]
+fn fix_files_that_cant_be_written() {
+    let dir = tempdir();
+    let file = dir.path().join("test.journal");
+    std::fs::write(&file, "2015-10-16 food\n  expenses:food     $10\n").unwrap();
+    let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&file, permissions).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&file).is_ok() {
+        // users like root can write read-only files
+        return;
+    }
+
+    let output = init_cmd(&dir)
+        .args(["--fix", "--exit-zero-on-changes"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("Error writing file "), "{stderr}");
 }
 
 /// Transactions whose amounts are aligned by their decimal marks, which
@@ -399,6 +628,76 @@ fn files_included_by_stdin() {
     );
 }
 
+/// The paths of the `include` directives of STDIN are relative to the
+/// directory of the journal that `--stdin-filename` passes, which reads STDIN
+/// without passing `-`
+#[test]
+fn files_included_by_stdin_with_filename() {
+    let dir = tempdir();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    std::fs::write(dir.path().join("sub/jpy.journal"), "commodity 1,000. JPY\n").unwrap();
+    let journal = format!("include jpy.journal\n{TRANSACTION_WITH_DECIMAL_MARKS}");
+
+    let output = init_cmd(&dir)
+        .args(["--no-diff", "--stdin-filename", "sub/main.journal"])
+        .write_stdin(journal.clone())
+        .output()
+        .unwrap();
+    let formatted = "include jpy.journal
+
+2025-01-01 cash
+    a    100.50 EUR
+    b  9,999 JPY
+";
+    assert_eq!(String::from_utf8_lossy(&output.stdout), formatted);
+
+    // relative to the current directory, the included file is not found
+    let output = init_cmd(&dir)
+        .args(["--no-diff", "-"])
+        .write_stdin(journal)
+        .output()
+        .unwrap();
+    assert_ne!(String::from_utf8_lossy(&output.stdout), formatted);
+}
+
+/// The errors and the diffs of STDIN show the path that `--stdin-filename`
+/// passes, unless it is empty, like editors can pass for new files
+#[test]
+fn stdin_filename_in_errors_and_diffs() {
+    let output = init_cmd(&tempdir())
+        .args(["--stdin-filename", "sub/main.journal"])
+        .write_stdin("2015-10-16 food\n  expenses:food     $10\n")
+        .env_remove("CLICOLOR_FORCE")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        concat!(
+            "--- a/sub/main.journal\n",
+            "+++ b/sub/main.journal\n",
+            "@@ -1,2 +1,2 @@\n",
+            " 2015-10-16 food\n",
+            "-  expenses:food     $10\n",
+            "+  expenses:food  $10\n",
+        )
+    );
+
+    for (path, name) in [("sub/main.journal", "sub/main.journal"), ("", "[STDIN]")] {
+        let output = init_cmd(&tempdir())
+            .args(["--stdin-filename", path])
+            .write_stdin("  foo\n")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.starts_with(&format!("hledger-fmt error: {name}:1:3:\n")),
+            "{stderr}"
+        );
+    }
+}
+
 /// `HLEDGER_FMT_END_OF_LINE` sets the line endings of the formatted journals,
 /// which are like their first line by default
 #[cfg(feature = "env")]
@@ -424,6 +723,108 @@ fn end_of_line_from_environment_variable() {
             "{end_of_line:?}"
         );
     }
+}
+
+/// `--entry-spacing` sets the minimum number of spaces between entry columns,
+/// 2 at least, taking precedence over `HLEDGER_FMT_ENTRY_SPACING`
+#[test]
+fn entry_spacing_option() {
+    let output = init_cmd(&tempdir())
+        .args(["--no-diff", "--entry-spacing", "4", "-"])
+        .env("HLEDGER_FMT_ENTRY_SPACING", "3")
+        .write_stdin("2015-10-16 food\n  expenses:food  $10  ; comment\n")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "2015-10-16 food\n  expenses:food    $10    ; comment\n"
+    );
+
+    for spaces in ["1", "0", "two"] {
+        let output = init_cmd(&tempdir())
+            .args(["--entry-spacing", spaces, "-"])
+            .write_stdin("")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(64), "{spaces}");
+    }
+}
+
+/// Invalid values of the environment variables exit with code 64, unless
+/// the options replace them
+#[cfg(feature = "env")]
+#[test]
+fn invalid_environment_variables() {
+    for (name, value, args, code) in [
+        ("HLEDGER_FMT_ENTRY_SPACING", "1", &[][..], 64),
+        ("HLEDGER_FMT_ENTRY_SPACING", "two", &[], 64),
+        (
+            "HLEDGER_FMT_ENTRY_SPACING",
+            "1",
+            &["--entry-spacing", "2"],
+            0,
+        ),
+        ("HLEDGER_FMT_ENTRY_SPACING", "", &[], 0),
+        ("HLEDGER_FMT_END_OF_LINE", "cr", &[], 64),
+        ("HLEDGER_FMT_END_OF_LINE", "cr", &["--eol", "lf"], 0),
+    ] {
+        let output = init_cmd(&tempdir())
+            .args(["--no-diff", "-"])
+            .args(args)
+            .env(name, value)
+            .write_stdin("2015-10-16 food\n  expenses:food  $10\n")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{name}={value} {args:?}");
+        if code == 64 {
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                format!(
+                    "Invalid value '{value}' of the environment variable {name}: {}\n",
+                    if name == "HLEDGER_FMT_END_OF_LINE" {
+                        "expected 'auto', 'lf' or 'crlf'."
+                    } else {
+                        "expected a number of spaces, 2 at least."
+                    }
+                ),
+            );
+        }
+    }
+}
+
+/// `--end-of-line`, or `--eol`, sets the line endings of the formatted
+/// journals, in any case, taking precedence over `HLEDGER_FMT_END_OF_LINE`
+#[test]
+fn end_of_line_option() {
+    let dir = tempdir();
+    let file = dir.path().join("test.journal");
+    let lf = "2015-10-16 food\n  expenses:food     $10\n";
+    let crlf = "2015-10-16 food\r\n  expenses:food     $10\r\n";
+    let formatted_lf = "2015-10-16 food\n  expenses:food  $10\n";
+    let formatted_crlf = "2015-10-16 food\r\n  expenses:food  $10\r\n";
+    for (args, content, environment, expected) in [
+        (&["--end-of-line", "crlf"][..], lf, "lf", formatted_crlf),
+        (&["--eol", "lf"], crlf, "crlf", formatted_lf),
+        (&["--eol", "auto"], crlf, "lf", formatted_crlf),
+        (&["--eol", "CRLF"], lf, "lf", formatted_crlf),
+    ] {
+        std::fs::write(&file, content).unwrap();
+        let output = init_cmd(&dir)
+            .arg("--fix")
+            .args(args)
+            .env("HLEDGER_FMT_END_OF_LINE", environment)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            expected,
+            "{args:?}"
+        );
+    }
+
+    let output = init_cmd(&dir).args(["--eol", "cr"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(64));
 }
 
 /// `--no-diff` + `--exit-zero-on-changes`.
@@ -454,9 +855,12 @@ const JOURNAL_WITH_CONTROL_CHARACTERS: &str =
 /// and keep the control characters of the journal.
 #[test]
 fn diff_without_colors_keeps_control_characters() {
-    let expected = "  2015-10-16 food
--   expenses:food     $10  ; bell \x07 and \x1b[31mred
-+   expenses:food  $10  ; bell \x07 and \x1b[31mred
+    let expected = "--- a/test.journal
++++ b/test.journal
+@@ -1,2 +1,2 @@
+ 2015-10-16 food
+-  expenses:food     $10  ; bell \x07 and \x1b[31mred
++  expenses:food  $10  ; bell \x07 and \x1b[31mred
 ";
 
     // STDERR captured by a pipe doesn't support colors, and `NO_COLOR`
@@ -486,7 +890,8 @@ fn diff_without_colors_keeps_control_characters() {
 
 /// The lines of the diffs are aligned like other diffs align them, with all
 /// kinds of changes: whitespace inside lines, tabs, CRLF line endings, blank
-/// lines added and changed, multiline comments and a last line without newline
+/// lines added and changed, multiline comments and a last line without
+/// newline, in one hunk, as they are separated by up to 6 equal lines
 #[test]
 fn diff_of_journal_with_all_kinds_of_changes() {
     let journal = concat!(
@@ -508,30 +913,34 @@ fn diff_of_journal_with_all_kinds_of_changes() {
         "\tassets:cash",
     );
     let expected = concat!(
-        "- commodity   1,000.00 USD   ; dollar\n",
-        "- account assets:cash\r\n",
-        "+ commodity 1,000.00 USD  ; dollar\n",
-        "+ account assets:cash\n",
-        "  \n",
-        "- 2025-01-01   *   (123)   Shop  ; title comment\n",
-        "-   expenses:food     $10.00   ; food\n",
-        "+ 2025-01-01 * (123) Shop  ; title comment\n",
-        "+   expenses:food  $10.00  ; food\n",
-        "    assets:cash\n",
-        "+ \n",
-        "  2025-01-02 Rent\n",
-        "      expenses:rent  $1,000.00\n",
-        "      assets:bank\n",
-        "-    \n",
-        "+ \n",
-        "  comment\n",
-        "    multiline   comment   kept\n",
-        "  end comment\n",
-        "  2025-01-03 Last\n",
-        "- \texpenses:misc  5 EUR\n",
-        "- \tassets:cash\n",
-        "+     expenses:misc  5 EUR\n",
-        "+     assets:cash\n",
+        "--- a/test.journal\n",
+        "+++ b/test.journal\n",
+        "@@ -1,16 +1,17 @@\n",
+        "-commodity   1,000.00 USD   ; dollar\n",
+        "-account assets:cash\r\n",
+        "+commodity 1,000.00 USD  ; dollar\n",
+        "+account assets:cash\n",
+        " \n",
+        "-2025-01-01   *   (123)   Shop  ; title comment\n",
+        "-  expenses:food     $10.00   ; food\n",
+        "+2025-01-01 * (123) Shop  ; title comment\n",
+        "+  expenses:food  $10.00  ; food\n",
+        "   assets:cash\n",
+        "+\n",
+        " 2025-01-02 Rent\n",
+        "     expenses:rent  $1,000.00\n",
+        "     assets:bank\n",
+        "-   \n",
+        "+\n",
+        " comment\n",
+        "   multiline   comment   kept\n",
+        " end comment\n",
+        " 2025-01-03 Last\n",
+        "-\texpenses:misc  5 EUR\n",
+        "-\tassets:cash\n",
+        "\\ No newline at end of file\n",
+        "+    expenses:misc  5 EUR\n",
+        "+    assets:cash\n",
     );
 
     let dir = tempdir();
@@ -545,7 +954,8 @@ fn diff_of_journal_with_all_kinds_of_changes() {
     assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
 }
 
-/// The last line of a journal without newline ends with a newline in diffs
+/// The last line of a journal without newline is followed in diffs by a
+/// newline and the mark of unified diffs for it
 #[test]
 fn diff_of_last_line_without_newline() {
     let dir = tempdir();
@@ -562,10 +972,67 @@ fn diff_of_last_line_without_newline() {
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         concat!(
-            "  2015-10-16 food\n",
-            "-   expenses:food     $10\n",
-            "+   expenses:food  $10\n",
+            "--- a/test.journal\n",
+            "+++ b/test.journal\n",
+            "@@ -1,2 +1,2 @@\n",
+            " 2015-10-16 food\n",
+            "-  expenses:food     $10\n",
+            "\\ No newline at end of file\n",
+            "+  expenses:food  $10\n",
         )
+    );
+}
+
+/// The last line of a journal that ends with a carriage return without
+/// newline is followed in diffs by a newline, to not print the next line
+/// over it, and the mark of unified diffs for it
+#[test]
+fn diff_of_last_line_with_carriage_return_without_newline() {
+    let dir = tempdir();
+    std::fs::write(
+        dir.path().join("test.journal"),
+        "2015-10-16 food\n  expenses:food     $10\r",
+    )
+    .unwrap();
+    let output = init_cmd(&dir)
+        .arg("--exit-zero-on-changes")
+        .env_remove("CLICOLOR_FORCE")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        concat!(
+            "--- a/test.journal\n",
+            "+++ b/test.journal\n",
+            "@@ -1,2 +1,2 @@\n",
+            " 2015-10-16 food\n",
+            "-  expenses:food     $10\r\n",
+            "\\ No newline at end of file\n",
+            "+  expenses:food  $10\n",
+        )
+    );
+}
+
+/// The paths of the journals passed with absolute paths are relative to the
+/// current directory in diffs, if they are inside it
+#[test]
+fn diff_paths_relative_to_current_directory() {
+    let dir = tempdir();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    let file = dir.path().join("sub").join("test.journal");
+    std::fs::write(&file, "2015-10-16 food\n  expenses:food     $10\n").unwrap();
+    assert!(file.is_absolute());
+
+    let output = init_cmd(&dir)
+        .arg("--exit-zero-on-changes")
+        .arg(&file)
+        .env_remove("CLICOLOR_FORCE")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("--- a/sub/test.journal\n+++ b/sub/test.journal\n"),
+        "{stderr}"
     );
 }
 
@@ -585,7 +1052,7 @@ fn diff_keeps_bytes_that_are_not_utf8() {
         .unwrap();
     assert_eq!(
         output.stderr,
-        b"  2015-10-16 food\n-   expenses:food     $10  ; \xff\n+   expenses:food  $10  ; \xff\n"
+        b"--- a/test.journal\n+++ b/test.journal\n@@ -1,2 +1,2 @@\n 2015-10-16 food\n-  expenses:food     $10  ; \xff\n+  expenses:food  $10  ; \xff\n"
     );
 }
 
@@ -607,15 +1074,18 @@ fn diff_with_colors() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "\x1b[2m  2015-10-16 food
-\x1b[0m\x1b[91m-   expenses:food     $10  ; bell \x07 and \x1b[31mred
-\x1b[0m\x1b[92m+   expenses:food  $10  ; bell \x07 and \x1b[31mred
+        "\x1b[1m--- a/test.journal\x1b[0m
+\x1b[1m+++ b/test.journal\x1b[0m
+\x1b[36m@@ -1,2 +1,2 @@\x1b[0m
+\x1b[2m 2015-10-16 food
+\x1b[0m\x1b[91m-  expenses:food     $10  ; bell \x07 and \x1b[31mred
+\x1b[0m\x1b[92m+  expenses:food  $10  ; bell \x07 and \x1b[31mred
 \x1b[0m"
     );
 }
 
-/// The names of the files are printed before their diffs, which are
-/// buffered, also with colors.
+/// The diffs of multiple files are separated by blank lines, also with
+/// colors.
 #[cfg(feature = "color")]
 #[test]
 fn diffs_with_colors_of_multiple_files() {
@@ -642,21 +1112,138 @@ fn diffs_with_colors_of_multiple_files() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "=========
-a.journal
-=========
-\x1b[2m  2015-10-16 food
-\x1b[0m\x1b[91m-   expenses:food     $10
-\x1b[0m\x1b[92m+   expenses:food  $10
+        "\x1b[1m--- a/a.journal\x1b[0m
+\x1b[1m+++ b/a.journal\x1b[0m
+\x1b[36m@@ -1,2 +1,2 @@\x1b[0m
+\x1b[2m 2015-10-16 food
+\x1b[0m\x1b[91m-  expenses:food     $10
+\x1b[0m\x1b[92m+  expenses:food  $10
 \x1b[0m
-=========
-b.journal
-=========
-\x1b[2m  2015-10-17 rent
-\x1b[0m\x1b[91m-   expenses:rent     $20
-\x1b[0m\x1b[92m+   expenses:rent  $20
+\x1b[1m--- a/b.journal\x1b[0m
+\x1b[1m+++ b/b.journal\x1b[0m
+\x1b[36m@@ -1,2 +1,2 @@\x1b[0m
+\x1b[2m 2015-10-17 rent
+\x1b[0m\x1b[91m-  expenses:rent     $20
+\x1b[0m\x1b[92m+  expenses:rent  $20
 \x1b[0m"
     );
+}
+
+/// The diffs are patches that `git apply` applies to format the journals
+mod patches {
+    use super::{build_cmd, git, git_version, tempdir};
+    use std::path::Path;
+
+    /// Apply with `git apply` the diffs printed for the journals of a
+    /// directory, which must format them
+    fn assert_git_applies_diffs(dir: &Path) {
+        let output = build_cmd()
+            .current_dir(dir)
+            .arg("--exit-zero-on-changes")
+            .env_remove("CLICOLOR_FORCE")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && !output.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::write(dir.join("format.diff"), &output.stderr).unwrap();
+        git(dir, &["apply", "--whitespace=nowarn", "format.diff"]);
+
+        let output = build_cmd()
+            .current_dir(dir)
+            .env_remove("CLICOLOR_FORCE")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "the journals are not formatted after applying their diffs:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn diffs_apply_with_git() {
+        if git_version().is_none() {
+            return;
+        }
+        // changes at the start, close enough to be in the same hunk, and at
+        // the end
+        let transactions: String = (1..=12)
+            .map(|day| {
+                let spaces = if [1, 5, 6, 12].contains(&day) {
+                    "     "
+                } else {
+                    "  "
+                };
+                format!("2024-01-{day:02} t{day}\n    a{spaces}1\n    b\n\n")
+            })
+            .collect();
+        let journals: &[(&str, &[u8])] = &[
+            ("hunks.journal", transactions.as_bytes()),
+            (
+                "sub/dir/nested.journal",
+                b"2024-01-01 x\n    a     1\n    b\n",
+            ),
+            (
+                "last line without newline.journal",
+                b"2024-01-01 x\n    a     1\n    b     2",
+            ),
+            ("crlf.journal", b"2024-01-01 x\r\n    a     1\r\n    b\r\n"),
+            (
+                "byte order mark.journal",
+                "\u{feff}2024-01-01 x\n    a     1\n    b\n".as_bytes(),
+            ),
+            (
+                "carriage return at the end.journal",
+                b"2024-01-01 x\n    a     1\n    b\r",
+            ),
+            (
+                "blank lines.journal",
+                b"  \n2024-01-01 x\n    a     1\n    b\n  \n",
+            ),
+        ];
+        let dir = tempdir();
+        for (path, content) in journals {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        assert_git_applies_diffs(dir.path());
+    }
+
+    #[test]
+    fn diffs_of_fuzz_corpus_apply_with_git() {
+        if git_version().is_none() {
+            return;
+        }
+        let dir = tempdir();
+        let mut directories = vec![std::path::PathBuf::from("fuzz/corpus")];
+        let mut journals = 0;
+        while let Some(directory) = directories.pop() {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    directories.push(path);
+                    continue;
+                }
+                let content = std::fs::read(&path).unwrap();
+                // the errors of the journals that can't be formatted are
+                // printed instead of diffs
+                if crate::format_journal_bytes(&content).is_err() {
+                    continue;
+                }
+                // each journal in its own directory, to not include others
+                let journal_dir = dir.path().join(journals.to_string());
+                std::fs::create_dir(&journal_dir).unwrap();
+                std::fs::write(journal_dir.join("fuzz.journal"), content).unwrap();
+                journals += 1;
+            }
+        }
+        assert!(journals > 0);
+        assert_git_applies_diffs(dir.path());
+    }
 }
 
 /// Formatted journals are not printed nor written, and exit with code 0.
@@ -677,6 +1264,41 @@ fn formatted_journal() {
         assert!(output.stdout.is_empty(), "--fix={fix}");
         assert!(output.stderr.is_empty(), "--fix={fix}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
+    }
+}
+
+/// Tests of the CLI built with the features that change its help like the
+/// default features
+#[cfg(all(feature = "diff", not(feature = "gitignore"), not(feature = "tracing")))]
+mod default_features {
+    /// The README shows the help of the CLI built with the default features,
+    /// which the test updates when it is outdated
+    #[test]
+    fn readme_shows_help() {
+        let help = crate::cli::builder::build().render_long_help().to_string();
+        // without the whitespace at the end of the lines, which is removed
+        let lines: Vec<&str> = help.trim_end().lines().map(str::trim_end).collect();
+        let help = lines.join("\n");
+
+        let content = std::fs::read_to_string("README.md").unwrap();
+        // the lines end with CRLF in Windows
+        let readme = content.replace("\r\n", "\n");
+        // the help is in the first code block after its summary
+        let summary = readme
+            .find("<summary>hledger-fmt --help</summary>")
+            .expect("README.md has no summary of the help");
+        let start = summary + readme[summary..].find("```text\n").unwrap() + "```text\n".len();
+        let end = start + readme[start..].find("\n```").unwrap();
+        if readme[start..end] == help {
+            return;
+        }
+
+        let mut updated = format!("{}{help}{}", &readme[..start], &readme[end..]);
+        if content.contains("\r\n") {
+            updated = updated.replace('\n', "\r\n");
+        }
+        std::fs::write("README.md", updated).unwrap();
+        panic!("The help in README.md was outdated, and it has been updated");
     }
 }
 
@@ -715,7 +1337,6 @@ mod gitignore {
             .arg("--fix")
             .arg("--exit-zero-on-changes")
             .args(args)
-            .env_remove("HLEDGER_FMT_GITIGNORE")
             .output()
             .unwrap();
         assert!(
@@ -833,27 +1454,6 @@ mod gitignore {
         );
     }
 
-    /// `HLEDGER_FMT_GITIGNORE=false` disables following `.gitignore` files.
-    #[cfg(feature = "env")]
-    #[test]
-    fn gitignore_disabled_by_environment_variable() {
-        let dir = tempdir();
-        write_repository(dir.path());
-
-        let output = build_cmd()
-            .current_dir(dir.path())
-            .arg("--fix")
-            .arg("--exit-zero-on-changes")
-            .env("HLEDGER_FMT_GITIGNORE", "false")
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        assert_eq!(
-            formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
-            REPOSITORY_JOURNALS
-        );
-    }
-
     /// With `core.ignoreCase` enabled in the configuration of the repository,
     /// patterns are case insensitive.
     #[test]
@@ -886,37 +1486,13 @@ mod gitignore {
         );
     }
 
-    /// `--no-gitignore` takes precedence over `HLEDGER_FMT_GITIGNORE=true`.
-    #[cfg(feature = "env")]
-    #[test]
-    fn gitignore_option_takes_precedence_over_environment_variable() {
-        let dir = tempdir();
-        write_repository(dir.path());
-
-        let output = build_cmd()
-            .current_dir(dir.path())
-            .arg("--fix")
-            .arg("--exit-zero-on-changes")
-            .arg("--no-gitignore")
-            .env("HLEDGER_FMT_GITIGNORE", "true")
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        assert_eq!(
-            formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
-            REPOSITORY_JOURNALS
-        );
-    }
-
     /// Comparison of the files skipped following `.gitignore` files with the
     /// ones that git ignores, with the git installed, to detect differences
     /// between systems and versions of git
     mod like_git {
-        use crate::{
-            cli::{gather_files_from_directory_and_subdirectories, SearchOptions},
-            file_path::FilePathOrStdin,
-        };
-        use std::{collections::BTreeSet, io::Write, path::Path, process::Command};
+        use super::super::{git, git_version};
+        use crate::cli::{gather_files_from_directory_and_subdirectories, SearchOptions};
+        use std::{collections::BTreeSet, io::Write};
 
         /// Journals of the repository of every case, with names valid in all the
         /// systems and not only different in case
@@ -1045,47 +1621,6 @@ mod gitignore {
             gitignore("*.hledger\n").walk("dir/sub"),
         ];
 
-        /// Major and minor version of git, if it is installed, which is
-        /// required in CI, where the test fails without it, otherwise it is
-        /// skipped with a warning
-        fn git_version() -> Option<(u32, u32)> {
-            if let Ok(output) = Command::new("git").arg("--version").output() {
-                // like `git version 2.53.0` or `git version 2.53.0.windows.1`
-                let output = String::from_utf8_lossy(&output.stdout);
-                let version = output.split_whitespace().nth(2).unwrap_or_default();
-                let mut numbers = version.split('.').map(|number| number.parse().unwrap_or(0));
-                return Some((numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)));
-            }
-            let ci = std::env::var("CI").is_ok_and(|ci| !ci.is_empty() && ci != "false");
-            assert!(!ci, "git is required to run the tests in CI");
-            // the output of the print macros is captured by the tests
-            let _ = writeln!(
-                std::io::stderr(),
-                "warning: git is not installed, skipping the comparison of .gitignore rules with git"
-            );
-            None
-        }
-
-        /// Run git in a directory, without the system and global configurations
-        fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
-            let no_config = dir.join("nonexistent-config");
-            let output = Command::new("git")
-                .arg("-c")
-                .arg(format!("core.excludesFile={}", no_config.display()))
-                .args(args)
-                .current_dir(dir)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", &no_config)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            output.stdout
-        }
-
         fn is_journal(path: &str) -> bool {
             [".journal", ".hledger", ".j"]
                 .iter()
@@ -1133,14 +1668,14 @@ mod gitignore {
 
             let mut files = Vec::new();
             let _ = gather_files_from_directory_and_subdirectories(
-                &FilePathOrStdin::from(walked_dir),
+                &walked_dir,
                 &mut files,
                 SearchOptions { gitignore: true },
             );
             let journals = files
                 .iter()
                 .map(|(path, _)| {
-                    let path = path.as_ref().strip_prefix(root).unwrap();
+                    let path = path.file().unwrap().strip_prefix(root).unwrap();
                     let components: Vec<_> = path
                         .components()
                         .map(|component| component.as_os_str().to_string_lossy())

@@ -52,7 +52,7 @@ Use it with [pre-commit] by adding the hook to your _.pre-commit-config.yaml_:
 ```yaml
 repos:
   - repo: https://github.com/mondeja/hledger-fmt
-    rev: v0.4.0
+    rev: v0.4.1
     hooks:
       # id: hledger-fmt       # Use this id to format files in place
       - id: hledger-fmt-check # Use this id to check files without formatting
@@ -68,7 +68,7 @@ _settings.json_:
 {
   "customLocalFormatters.formatters": [
     {
-      "command": "hledger-fmt - --no-diff --exit-zero-on-changes",
+      "command": "hledger-fmt --stdin-filename \"${file}\" --no-diff --exit-zero-on-changes",
       "languages": ["hledger"]
     }
   ]
@@ -95,7 +95,12 @@ _settings.json_:
       "formatter": {
         "external": {
           "command": "hledger-fmt",
-          "arguments": ["--no-diff", "--exit-zero-on-changes"]
+          "arguments": [
+            "--stdin-filename",
+            "{buffer_path}",
+            "--no-diff",
+            "--exit-zero-on-changes"
+          ]
         }
       }
     }
@@ -143,7 +148,73 @@ To fix them in place, use the `--fix` option:
 hledger-fmt --fix [FILES]...
 ```
 
-See `hledger-fmt --help` for more information.
+<details>
+  <summary>hledger-fmt --help</summary>
+
+<!-- markdownlint-disable line-length -->
+
+```text
+An opinionated hledger's journal files formatter.
+
+Usage: hledger-fmt [OPTIONS] [FILES]...
+
+Arguments:
+  [FILES]...
+          Paths of files to format. To read from STDIN pass '-'.
+
+          If not defined, hledger-fmt will search for hledger files in the current directory and its subdirectories (those that have the extensions '.journal', '.hledger' or '.j'). If the paths passed are directories, hledger-fmt will search for hledger files in those directories and their subdirectories.
+
+Options:
+      --fix
+          Fix the files in place. WARNING: this is a potentially destructive operation, make sure to make a backup of your files or print the diff first. If not passed, hledger-fmt will print the diff between the original and the formatted file.
+
+      --stdin-filename <PATH>
+          Path of the journal read from STDIN, which is read without passing '-'. The paths of its 'include' directives are relative to its directory, instead of to the current directory, and errors and diffs show it.
+
+      --entry-spacing <SPACES>
+          Minimum number of spaces between entry columns, 2 at least, as hledger needs 2 between account names and amounts. Takes precedence over the environment variable HLEDGER_FMT_ENTRY_SPACING.
+
+      --end-of-line <EOL>
+          Line endings of the formatted journals: like their first line ('auto'), 'lf' or 'crlf'. Takes precedence over the environment variable HLEDGER_FMT_END_OF_LINE.
+
+          [alias: --eol]
+          [possible values: auto, lf, crlf]
+
+      --no-diff
+          Don't print diff between original and formatted files, but formatted content instead.
+
+      --exit-zero-on-changes
+          Don't add the code 2 to the exit code when formatting changes some journals.
+
+  -h, --help
+          Print help.
+
+  -V, --version
+          Print version.
+
+Exit codes:
+  0   The journals are formatted already, or formatting changes them and
+      '--exit-zero-on-changes' is passed.
+  1   Some journals have syntax errors, so they can't be formatted.
+  2   Formatting changes some journals. With '--fix', they are written
+      formatted, but the code is still 2, unless '--exit-zero-on-changes' is
+      passed.
+  4   '--fix' can't write some formatted journals.
+  64  The arguments are wrong, like an unknown option or '-' with files, or the
+      values of the environment variables.
+  66  The paths passed don't exist or can't be read, or no journals are found.
+
+The codes 1, 2 and 4 are added when several of these issues happen, like 3
+when some journals have syntax errors and formatting changes others, or 6
+when '--fix' can't write some journals that formatting changes. The codes 64
+and 66 stop hledger-fmt before formatting, so they are not added to others.
+
+To disable colors in the output, set the environment variable NO_COLOR.
+```
+
+<!-- markdownlint-enable line-length -->
+
+</details>
 
 ### Library
 
@@ -173,8 +244,8 @@ fn main() {
 - **`std`**: (enabled) Build with the standard library.
   Disable it to build with `no_std` + `alloc` support.
 - **`cli`** (enabled): Build the CLI binary tool.
-- **`diff`** (enabled): Show a diff of the changes made to the files.
-  Adds the `--no-diff` option to disable it.
+- **`diff`** (enabled): Show the changes made to the files as unified diffs,
+  which `git apply` applies. Adds the `--no-diff` option to disable it.
 - **`color`** (enabled): Build with terminal color support.
 - **`auto-color`** (enabled): Detects if your terminal supports colors.
 - **`gitignore`**: Skip the files and directories ignored by git
@@ -188,16 +259,16 @@ fn main() {
 
 <!-- markdownlint-disable line-length -->
 
-| Environment variable        | Default value | Required feature |                         Description                         |
-| --------------------------- | :-----------: | :--------------: | :---------------------------------------------------------: |
-| `HLEDGER_FMT_ENTRY_SPACING` |      `2`      |                  |       Minimum number of spaces between entry columns.       |
-| `HLEDGER_FMT_GITIGNORE`     |    `true`     |   `gitignore`    |     Skip the files ignored by git (`true` or `false`).      |
-| `HLEDGER_FMT_END_OF_LINE`   |    `auto`     |                  | Line endings: like the first line (`auto`), `lf` or `crlf`. |
+| Environment variable        | Default value |                         Description                         |
+| --------------------------- | :-----------: | :---------------------------------------------------------: |
+| `HLEDGER_FMT_ENTRY_SPACING` |      `2`      |       Minimum number of spaces between entry columns.       |
+| `HLEDGER_FMT_END_OF_LINE`   |    `auto`     | Line endings: like the first line (`auto`), `lf` or `crlf`. |
 
 <!-- markdownlint-enable line-length -->
 
 By default, environment variables are read at compile time only. Enabling the `env`
-feature adds support for reading them at runtime.
+feature adds support for reading them at runtime. Invalid values make the build
+fail, or exit with code 64 when they are read at runtime.
 
 ### Following `.gitignore` files
 
@@ -223,9 +294,7 @@ for journals in directories inside git repositories:
 - Files passed explicitly are always formatted. The directories passed, or the
   current directory when no files are passed, are searched even if ignored.
 
-Pass the `--no-gitignore` option, or set the `HLEDGER_FMT_GITIGNORE`
-environment variable to `false`, to not skip them. The option takes precedence
-over the environment variable.
+Pass the `--no-gitignore` option to not skip them.
 
 <details>
   <summary>Differences with git</summary>

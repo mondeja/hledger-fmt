@@ -1,30 +1,43 @@
 # CHANGELOG
 
-## Unreleased - [0.4.1]
+## 2026-12-21 - [0.4.1]
 
 ### New features
 
-- Add the `HLEDGER_FMT_END_OF_LINE` environment variable to end the lines with
-  `lf` or `crlf`, instead of like the first line of each journal (`auto`).
+- Add the `HLEDGER_FMT_END_OF_LINE` environment variable and the `--end-of-line`
+  option, or `--eol`, to end the lines with `lf` or `crlf`, instead of like the
+  first line of each journal (`auto`).
+- Add the `--stdin-filename` option to pass the path of the journal of STDIN.
+- Exit with a code for each issue, documented in the help.
+- Add the `--entry-spacing` option to set the minimum number of spaces between
+  entry columns.
 
 ### Bug fixes
 
 - Align amounts by their decimal marks as hledger reads them, following the
   `decimal-mark`, `commodity` and `D` directives, also the ones of the journals
   that include them, and the `commodity` directives of included files.
+- Print unified diffs, with 3 lines around the changes, which `git apply`
+  applies, instead of all the lines of the journals.
 - Keep together the amounts with spaces between their digits, like `1 000,25 EUR`,
   which hledger reads as digit group marks, instead of adding spaces inside them.
 - Read the directive of the first line of journals that start with a byte
   order mark, which hledger ignores, keeping the mark.
-- Keep the CRLF line endings of journals, like the ones written on Windows,
-  instead of changing them to LF. The lines end like the first one.
 - Enable the features that the `env`, `manpages` and `tracing` features need,
   so they build without the default features.
+- Don't allow fewer than 2 spaces between entry columns, as hledger needs them
+  between account names and amounts.
+- Make the build fail, or exit with code 64 at runtime, when the configuration
+  environment variables have invalid values, instead of ignoring them.
+- Remove the `HLEDGER_FMT_GITIGNORE` environment variable. Pass `--no-gitignore`
+  instead.
 
 ### Enhancements
 
 - Don't depend on `similar` to print diffs, which was half the size of the
   binaries. Diffs are printed 6 times as fast using less than half the memory.
+- Keep the CRLF line endings of journals, like the ones written on Windows,
+  instead of changing them to LF. The lines end like the first one by default.
 
 ## 2026-12-20 - [0.4.0]
 
@@ -341,7 +354,7 @@ change about 7 times as fast.
 
 First beta release
 
-[0.4.1]: https://github.com/mondeja/hledger-fmt/compare/v0.4.0...master
+[0.4.1]: https://github.com/mondeja/hledger-fmt/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/mondeja/hledger-fmt/compare/v0.3.10...v0.4.0
 [0.3.10]: https://github.com/mondeja/hledger-fmt/compare/v0.3.9...v0.3.10
 [0.3.9]: https://github.com/mondeja/hledger-fmt/compare/v0.3.8...v0.3.9

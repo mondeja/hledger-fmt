@@ -13,7 +13,34 @@ use std::io::Read;
 #[doc(hidden)]
 /// Run the hledger-fmt CLI and return the exit code.
 pub fn run(cmd: clap::Command) -> i32 {
-    let args = cmd.get_matches();
+    let args = match cmd.try_get_matches() {
+        Ok(args) => args,
+        Err(e) => {
+            // instead of the code 2 of clap, which means that journals were
+            // not formatted
+            _ = e.print();
+            return if e.exit_code() == 0 {
+                0
+            } else {
+                exit_code::USAGE
+            };
+        }
+    };
+
+    // the environment variables that the options don't replace
+    #[cfg(feature = "env")]
+    for (name, option) in crate::config::CONFIGURATION_VARIABLES {
+        if args.contains_id(option) {
+            continue;
+        }
+        if let Some(message) = std::env::var(name)
+            .ok()
+            .and_then(|value| crate::config::invalid_configuration(name, &value))
+        {
+            eprintln!("{message}");
+            return exit_code::USAGE;
+        }
+    }
 
     // initialize tracing if the feature is enabled and the flag is passed
     #[cfg(feature = "tracing")]
@@ -24,154 +51,183 @@ pub fn run(cmd: clap::Command) -> i32 {
         }
     }
 
-    let files_arg: Vec<String> = if let Some(files) = args.get_many("files") {
-        files.cloned().collect()
-    } else {
-        Vec::new()
-    };
-    let files_arg: Vec<FilePathOrStdin> = files_arg
-        .iter()
-        .map(|s| FilePathOrStdin::FilePath(std::path::PathBuf::from(s.as_str())))
-        .collect();
-    let fix = args.get_flag("fix");
-    let exit_zero_on_changes = args.get_flag("exit-zero-on-changes");
-
-    #[cfg(feature = "diff")]
-    let no_diff = args.get_flag("no-diff");
-
-    // if no files, search in current directory and its subdirectories
-    let mut files: Vec<(FilePathOrStdin, Vec<u8>)> = Vec::new();
-    let stdin = if std::env::args().any(|arg| arg == "-") {
-        read_stdin()
-    } else {
-        Vec::with_capacity(0)
-    };
-
-    let search_options = SearchOptions {
-        // the option takes precedence over the environment variable
-        #[cfg(feature = "gitignore")]
-        gitignore: !args.get_flag("no-gitignore") && gitignore::follow_gitignore(),
-    };
-    let mut exitcode = gather_input_files(&files_arg, stdin, &mut files, search_options);
-    if exitcode != 0 {
-        return exitcode;
+    match read_journals(&args) {
+        Ok(journals) => format_journals(&journals, &Options::new(&args)),
+        Err(exitcode) => exitcode,
     }
+}
 
-    let mut something_printed = false;
-    let n_files = files.len();
-    // decimal marks inherited from the journals that include them
-    let mut journals = include::Journals::read(&files);
+/// Exit codes. The ones of the issues found formatting the journals are bits,
+/// added when there are several, and the ones of the errors that stop before
+/// formatting are like the ones of sysexits.
+mod exit_code {
+    /// Some journals have syntax errors
+    pub(super) const SYNTAX_ERRORS: i32 = 1;
+    /// Some journals were not formatted
+    pub(super) const NOT_FORMATTED: i32 = 2;
+    /// Some journals can't be written with `--fix`
+    pub(super) const NOT_WRITTEN: i32 = 4;
+    /// The arguments or the values of the environment variables are wrong,
+    /// like `EX_USAGE`
+    pub(super) const USAGE: i32 = 64;
+    /// The paths passed can't be read, or no journals are found, like
+    /// `EX_NOINPUT`
+    pub(super) const NO_INPUT: i32 = 66;
+}
 
-    for (file, content) in files {
-        // 1. Parse content
-        // 2. Format content
-        // 3  Contents are the same?
-        // 3.1 YES
-        // 3.2 NO
-        // 3.2.1 `--fix` passed?
-        // 3.2.1.1 YES -> Write new
-        // 3.2.1.2 NO  ->  Print diff
+/// Journal to format, with its content
+type Journal = (FilePathOrStdin, Vec<u8>);
 
-        #[cfg(any(test, feature = "tracing"))]
-        {
-            if !matches!(file, FilePathOrStdin::Stdin) {
-                let _span = tracing::span!(
-                    tracing::Level::TRACE,
-                    "process_file",
-                    file = format!("{:?}", file.to_string_lossy())
-                )
-                .entered();
-            }
+/// What the CLI does with the formatted journals
+struct Options {
+    output: Output,
+    /// Exit with code 0 even if journals are formatted
+    exit_zero_on_changes: bool,
+    /// Spaces passed with `--entry-spacing`, which take precedence over the
+    /// ones of the formatting options
+    entry_spacing: Option<usize>,
+    /// Line endings passed with `--end-of-line`, which take precedence over
+    /// the ones of the formatting options
+    end_of_line: Option<crate::EndOfLine>,
+}
+
+/// Where the formatted journals go
+#[derive(Clone, Copy)]
+enum Output {
+    /// Written to their files, with `--fix`
+    Fix,
+    /// Printed to STDOUT, even if they were formatted already, to replace
+    /// the content that editors pass to STDIN
+    Formatted,
+    /// Their diffs printed to STDERR
+    #[cfg(feature = "diff")]
+    Diff,
+}
+
+impl Options {
+    fn new(args: &clap::ArgMatches) -> Self {
+        #[cfg(feature = "diff")]
+        let print = if args.get_flag("no-diff") {
+            Output::Formatted
+        } else {
+            Output::Diff
+        };
+        #[cfg(not(feature = "diff"))]
+        let print = Output::Formatted;
+
+        Self {
+            output: if args.get_flag("fix") {
+                Output::Fix
+            } else {
+                print
+            },
+            exit_zero_on_changes: args.get_flag("exit-zero-on-changes"),
+            entry_spacing: args
+                .get_one::<u16>("entry-spacing")
+                .map(|spaces| usize::from(*spaces)),
+            end_of_line: args
+                .get_one::<String>("end-of-line")
+                .and_then(|end_of_line| end_of_line.parse().ok()),
         }
+    }
+}
 
-        let opts =
+/// Format the journals and return the exit code, with the bits of the issues
+/// found
+fn format_journals(journals: &[Journal], options: &Options) -> i32 {
+    let mut exitcode = 0;
+    let mut messages = Messages::default();
+    // decimal marks inherited from the journals that include them
+    let mut included = include::Journals::read(journals);
+
+    for (journal, content) in journals {
+        #[cfg(any(test, feature = "tracing"))]
+        let _span =
+            tracing::span!(tracing::Level::TRACE, "format_journal", journal = %journal).entered();
+
+        let mut opts =
             crate::formatter::FormatJournalOptions::new().with_estimated_length(content.len());
+        if let Some(entry_spacing) = options.entry_spacing {
+            opts = opts.with_entry_spacing(entry_spacing);
+        }
+        if let Some(end_of_line) = options.end_of_line {
+            opts = opts.with_end_of_line(end_of_line);
+        }
         // the journals that include it and the files that it includes
         // declare decimal marks too
-        let inherited = journals.inherited(&file);
-        let mut includes = include::Includes::new(&file, &mut journals);
-        let result = crate::formatter::format_bytes_if_changed(
-            &content,
+        let inherited = included.inherited(journal);
+        let mut includes = include::Includes::new(journal, &mut included);
+        let formatted = match crate::formatter::format_bytes_if_changed(
+            content,
             &opts,
             Some(&mut includes),
             inherited,
-        );
-        let formatted = match result {
+        ) {
             Ok(formatted) => formatted,
             Err(e) => {
-                if !something_printed {
-                    something_printed = true;
-                } else {
-                    eprintln!();
-                }
+                messages.separate();
                 eprintln!(
                     "{}",
-                    crate::parser::errors::build_error_context(&e, &content, &file)
+                    crate::parser::errors::build_error_context(&e, content, journal)
                 );
-                exitcode = 1;
+                exitcode |= exit_code::SYNTAX_ERRORS;
                 continue;
             }
         };
-        let buffer = match formatted {
-            Some(buffer) => std::borrow::Cow::Owned(buffer),
-            None => {
-                // without diff, the unchanged content is printed
-                #[cfg(feature = "diff")]
-                let print_unchanged = no_diff;
-                #[cfg(not(feature = "diff"))]
-                let print_unchanged = false;
-                if !print_unchanged {
-                    continue;
-                }
-                std::borrow::Cow::Borrowed(&content[..])
-            }
-        };
 
-        if exitcode == 0 && !exit_zero_on_changes {
-            exitcode = 2;
+        if formatted.is_some() && !options.exit_zero_on_changes {
+            exitcode |= exit_code::NOT_FORMATTED;
         }
 
-        if fix {
-            match std::fs::write(&file, &buffer) {
-                Ok(_) => {}
-                Err(e) => {
-                    if !something_printed {
-                        something_printed = true;
-                    } else {
-                        eprintln!();
-                    }
-                    eprintln!("Error writing file {file}: {e}");
+        match (options.output, journal.file(), formatted) {
+            (Output::Fix, Some(file), Some(formatted)) => {
+                if let Err(e) = std::fs::write(file, formatted) {
+                    messages.separate();
+                    eprintln!("Error writing file {journal}: {e}");
+                    exitcode |= exit_code::NOT_WRITTEN;
                 }
             }
-        } else {
-            if n_files > 1 {
-                if something_printed {
-                    eprintln!();
-                } else {
-                    something_printed = true;
+            // STDIN has no file to write
+            (Output::Formatted, _, formatted) | (Output::Fix, None, formatted) => {
+                if journals.len() > 1 {
+                    messages.header(journal);
                 }
-                // only print the file name if there are more than one file
-                let file_name = file.to_string_lossy();
-                let separator = "=".repeat(file_name.chars().count());
-                eprintln!("{separator}\n{file}\n{separator}");
+                write_stdout(formatted.as_deref().unwrap_or(content));
             }
-
-            #[cfg(not(feature = "diff"))]
-            write_stdout(&buffer);
-
             #[cfg(feature = "diff")]
-            {
-                if no_diff {
-                    write_stdout(&buffer);
-                    continue;
-                }
-
-                print_diff(&content, &buffer);
+            (Output::Diff, _, Some(formatted)) => {
+                messages.separate();
+                print_diff(journal, content, &formatted);
             }
+            _ => {}
         }
     }
 
     exitcode
+}
+
+/// Prints the messages about the journals to STDERR, separated by blank
+/// lines
+#[derive(Default)]
+struct Messages {
+    printed: bool,
+}
+
+impl Messages {
+    /// Separate the next message from the previous one
+    fn separate(&mut self) {
+        if self.printed {
+            eprintln!();
+        }
+        self.printed = true;
+    }
+
+    /// Print the name of a journal before its formatted content
+    fn header(&mut self, journal: &FilePathOrStdin) {
+        self.separate();
+        let separator = "=".repeat(journal.to_string_lossy().chars().count());
+        eprintln!("{separator}\n{journal}\n{separator}");
+    }
 }
 
 /// Write the formatted content to STDOUT as is, without converting it to
@@ -186,12 +242,16 @@ fn write_stdout(content: &[u8]) {
     }
 }
 
-/// Print a diff between original and formatted content, colored when
-/// STDERR supports it
+/// Lines around the changes of diffs
+#[cfg(feature = "diff")]
+const DIFF_CONTEXT: usize = 3;
+
+/// Print the unified diff between a journal and its formatted content,
+/// colored when STDERR supports it
 #[cfg(feature = "diff")]
 #[cold]
 #[inline(never)]
-fn print_diff(original: &[u8], formatted: &[u8]) {
+fn print_diff(journal: &FilePathOrStdin, original: &[u8], formatted: &[u8]) {
     use std::io::BufWriter;
 
     // lock STDERR once and buffer the lines, instead of writing each one
@@ -203,16 +263,18 @@ fn print_diff(original: &[u8], formatted: &[u8]) {
             // remove them byte by byte, which also removes the control
             // characters of the content
             write_diff(
+                journal,
                 original,
                 formatted,
                 BufWriter::new(std::io::stderr().lock()),
             )
         } else {
-            write_colored_diff(original, formatted, BufWriter::new(stderr.lock()))
+            write_colored_diff(journal, original, formatted, BufWriter::new(stderr.lock()))
         }
     };
     #[cfg(not(feature = "color"))]
     let result = write_diff(
+        journal,
         original,
         formatted,
         BufWriter::new(std::io::stderr().lock()),
@@ -226,146 +288,220 @@ fn print_diff(original: &[u8], formatted: &[u8]) {
     }
 }
 
-/// Write the lines of a diff, each one after the sign of its change
+/// Write the unified diff between a journal and its formatted content
 #[cfg(feature = "diff")]
 fn write_diff(
+    journal: &FilePathOrStdin,
     original: &[u8],
     formatted: &[u8],
     mut out: impl std::io::Write,
 ) -> std::io::Result<()> {
-    crate::diff::diff_lines(original, formatted, |change, line| {
-        out.write_all(&[change.sign(), b' '])?;
-        write_diff_line(&mut out, line)
+    let path = diff_path(journal);
+    writeln!(out, "--- a/{path}\n+++ b/{path}")?;
+    crate::diff::diff_hunks(original, formatted, DIFF_CONTEXT, |hunk| {
+        writeln!(out, "{hunk}")?;
+        hunk.lines(|change, line| {
+            out.write_all(&[change.sign()])?;
+            write_diff_line(&mut out, line)
+        })
     })?;
     out.flush()
 }
 
-/// Write the lines of a diff, each one after the sign of its change and
-/// colored by it
+/// Write the unified diff between a journal and its formatted content, with
+/// its lines colored by their changes
 #[cfg(all(feature = "diff", feature = "color"))]
 fn write_colored_diff(
+    journal: &FilePathOrStdin,
     original: &[u8],
     formatted: &[u8],
     mut out: impl std::io::Write,
 ) -> std::io::Result<()> {
     use crate::diff::Change;
 
+    let bold = anstyle::Style::new().bold();
+    let cyan = anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::Cyan.into()));
     let bright_red = anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::BrightRed.into()));
     let bright_green = anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::BrightGreen.into()));
     let dimmed = anstyle::Style::new().dimmed();
 
-    crate::diff::diff_lines(original, formatted, |change, line| {
-        let style = match change {
-            Change::Delete => bright_red,
-            Change::Insert => bright_green,
-            Change::Equal => dimmed,
-        };
-        write!(out, "{style}")?;
-        out.write_all(&[change.sign(), b' '])?;
-        write_diff_line(&mut out, line)?;
-        write!(out, "{style:#}")
+    let path = diff_path(journal);
+    writeln!(
+        out,
+        "{bold}--- a/{path}{bold:#}\n{bold}+++ b/{path}{bold:#}"
+    )?;
+    crate::diff::diff_hunks(original, formatted, DIFF_CONTEXT, |hunk| {
+        writeln!(out, "{cyan}{hunk}{cyan:#}")?;
+        hunk.lines(|change, line| {
+            let style = match change {
+                Change::Delete => bright_red,
+                Change::Insert => bright_green,
+                Change::Equal => dimmed,
+            };
+            write!(out, "{style}")?;
+            out.write_all(&[change.sign()])?;
+            write_diff_line(&mut out, line)?;
+            write!(out, "{style:#}")
+        })
     })?;
     out.flush()
 }
 
-/// Write a line of a diff, ending it with a newline if it has none, like
-/// the last line of a file can be
+/// Path of a journal in the headers of its diff, after the prefixes `a/`
+/// and `b/`, like git writes it: without the current directory at the start,
+/// which `git apply` rejects, and followed by a tab if it has spaces, as GNU
+/// patch reads it until a tab
 #[cfg(feature = "diff")]
-fn write_diff_line(out: &mut impl std::io::Write, line: &[u8]) -> std::io::Result<()> {
-    out.write_all(line)?;
-    if matches!(line.last(), Some(b'\n' | b'\r')) {
-        Ok(())
-    } else {
-        out.write_all(b"\n")
+fn diff_path(journal: &FilePathOrStdin) -> String {
+    let mut path = match journal {
+        FilePathOrStdin::FilePath(path) | FilePathOrStdin::Stdin(Some(path)) => {
+            relative_to_current_dir(path).to_string_lossy().into_owned()
+        }
+        FilePathOrStdin::Stdin(None) => journal.to_string(),
+    };
+    #[cfg(windows)]
+    {
+        path = path.replace('\\', "/");
+    }
+    if path.contains(' ') {
+        path.push('\t');
+    }
+    path
+}
+
+/// Path relative to the current directory, if it is inside it, like git
+/// writes the paths relative to the root of the repository
+#[cfg(feature = "diff")]
+fn relative_to_current_dir(path: &std::path::Path) -> std::borrow::Cow<'_, std::path::Path> {
+    use std::borrow::Cow;
+
+    if !path.is_absolute() {
+        return Cow::Borrowed(path.strip_prefix(".").unwrap_or(path));
+    }
+    let Ok(current_dir) = std::env::current_dir() else {
+        return Cow::Borrowed(path);
+    };
+    if let Ok(relative) = path.strip_prefix(&current_dir) {
+        return Cow::Borrowed(relative);
+    }
+    // with their symbolic links resolved, like `/var` in macOS, and their
+    // short names expanded, like in Windows
+    let (Ok(canonical), Ok(current_dir)) = (path.canonicalize(), current_dir.canonicalize()) else {
+        return Cow::Borrowed(path);
+    };
+    match canonical.strip_prefix(current_dir) {
+        Ok(relative) => Cow::Owned(relative.to_path_buf()),
+        Err(_) => Cow::Borrowed(path),
     }
 }
 
-/// Gather input files from arguments or stdin
-/// Returns 0 on success, non-zero exit code on error
-#[cold]
-#[inline(never)]
-fn gather_input_files(
-    files_arg: &[FilePathOrStdin],
-    stdin: Vec<u8>,
-    files: &mut Vec<(FilePathOrStdin, Vec<u8>)>,
-    search_options: SearchOptions,
-) -> i32 {
-    let mut exitcode = 0;
-
-    if stdin.is_empty() {
-        if files_arg.is_empty() {
-            if gather_files_from_directory_and_subdirectories(
-                &FilePathOrStdin::FilePath(std::path::PathBuf::from(".")),
-                files,
-                search_options,
-            )
-            .is_err()
-            {
-                exitcode = 1;
-            }
-
-            if files.is_empty() {
-                eprintln!(
-                    "No hledger journal files found in the current directory nor its subdirectories.\n\
-                     Ensure that they have extensions '.hledger', '.journal' or '.j'."
-                );
-                return 1;
-            }
-        } else {
-            for file_path in files_arg {
-                let path = file_path.as_ref();
-                if path.is_dir() {
-                    if gather_files_from_directory_and_subdirectories(
-                        file_path,
-                        files,
-                        search_options,
-                    )
-                    .is_err()
-                    {
-                        exitcode = 1;
-                    }
-                    break;
-                } else if path.is_file() {
-                    if let Ok(content) = read_file(file_path) {
-                        files.push((file_path.clone(), content));
-                    } else {
-                        exitcode = 1;
-                    }
-                } else if !path.exists() {
-                    eprintln!("Path {:?} does not exist.", path.display());
-                    exitcode = 1;
-                } else if path.is_symlink() {
-                    eprintln!(
-                        "Path {:?} is a symlink. Symbolic links are not supported.",
-                        path.display()
-                    );
-                    exitcode = 1;
-                }
-            }
-
-            if exitcode != 0 {
-                return exitcode;
-            }
-
-            if files.is_empty() {
-                let files_arg_as_strings: Vec<std::borrow::Cow<'_, str>> =
-                    files_arg.iter().map(|f| f.to_string_lossy()).collect();
-
-                eprintln!(
-                    "No hledger journal files found looking for next files and/or directories: {files_arg_as_strings:#?}.\n\
-                     Ensure that they have extensions '.hledger', '.journal' or '.j'.",
-                );
-                return 1;
-            }
-        }
-    } else if files.is_empty() {
-        files.push((FilePathOrStdin::Stdin, stdin));
+/// Write a line of a diff and, if it doesn't end with a newline, like the
+/// last line of a file can, a newline and the mark of unified diffs for it
+#[cfg(feature = "diff")]
+fn write_diff_line(out: &mut impl std::io::Write, line: &[u8]) -> std::io::Result<()> {
+    out.write_all(line)?;
+    if line.last() == Some(&b'\n') {
+        Ok(())
     } else {
-        eprintln!("Cannot read from STDIN and pass files at the same time.");
-        return 1;
+        out.write_all(b"\n\\ No newline at end of file\n")
+    }
+}
+
+/// Read the journals to format: STDIN, if `-` or `--stdin-filename` is
+/// passed, or the hledger files passed and the ones in the directories
+/// passed, or in the current directory if no files are passed. Prints the
+/// errors found, and returns their exit code.
+fn read_journals(args: &clap::ArgMatches) -> Result<Vec<Journal>, i32> {
+    let stdin_filename = args.get_one::<String>("stdin-filename");
+    let mut paths = Vec::new();
+    let mut stdin = stdin_filename.is_some();
+    for path in args.get_many::<String>("files").into_iter().flatten() {
+        if path == "-" {
+            stdin = true;
+        } else {
+            paths.push(std::path::PathBuf::from(path));
+        }
     }
 
-    exitcode
+    if stdin {
+        if !paths.is_empty() {
+            eprintln!("Cannot read from STDIN and pass files at the same time.");
+            return Err(exit_code::USAGE);
+        }
+        // editors can pass an empty path for new files
+        let path = stdin_filename
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from);
+        return read_stdin()
+            .map(|content| vec![(FilePathOrStdin::Stdin(path), content)])
+            .map_err(|()| exit_code::NO_INPUT);
+    }
+
+    let search_options = SearchOptions {
+        #[cfg(feature = "gitignore")]
+        gitignore: !args.get_flag("no-gitignore"),
+    };
+    let mut journals = Vec::new();
+    let mut error = false;
+    if paths.is_empty() {
+        error = gather_files_from_directory_and_subdirectories(
+            std::path::Path::new("."),
+            &mut journals,
+            search_options,
+        )
+        .is_err();
+    }
+    for path in &paths {
+        error |= read_path(path, &mut journals, search_options).is_err();
+    }
+    if error {
+        return Err(exit_code::NO_INPUT);
+    }
+
+    if journals.is_empty() {
+        if paths.is_empty() {
+            eprintln!(
+                "No hledger journal files found in the current directory nor its subdirectories.\n\
+                 Ensure that they have extensions '.hledger', '.journal' or '.j'."
+            );
+        } else {
+            let paths: Vec<std::borrow::Cow<'_, str>> =
+                paths.iter().map(|path| path.to_string_lossy()).collect();
+            eprintln!(
+                "No hledger journal files found looking for next files and/or directories: {paths:#?}.\n\
+                 Ensure that they have extensions '.hledger', '.journal' or '.j'.",
+            );
+        }
+        return Err(exit_code::NO_INPUT);
+    }
+    Ok(journals)
+}
+
+/// Read a file passed, or the hledger files of a directory passed and its
+/// subdirectories
+fn read_path(
+    path: &std::path::Path,
+    journals: &mut Vec<Journal>,
+    search_options: SearchOptions,
+) -> Result<(), ()> {
+    if path.is_dir() {
+        gather_files_from_directory_and_subdirectories(path, journals, search_options)
+    } else if path.is_file() {
+        let content = read_file(path)?;
+        journals.push((FilePathOrStdin::from(path.to_path_buf()), content));
+        Ok(())
+    } else if !path.exists() {
+        eprintln!("Path {:?} does not exist.", path.display());
+        Err(())
+    } else if path.is_symlink() {
+        eprintln!(
+            "Path {:?} is a symlink. Symbolic links are not supported.",
+            path.display()
+        );
+        Err(())
+    } else {
+        Ok(())
+    }
 }
 
 /// Options to search for hledger files in directories
@@ -379,11 +515,10 @@ struct SearchOptions {
 /// Search for hledger files in the passed directory and its subdirectories
 #[cold]
 fn gather_files_from_directory_and_subdirectories(
-    root: &FilePathOrStdin,
-    files: &mut Vec<(FilePathOrStdin, Vec<u8>)>,
+    root: &std::path::Path,
+    files: &mut Vec<Journal>,
     #[cfg_attr(not(feature = "gitignore"), allow(unused_variables))] options: SearchOptions,
 ) -> Result<(), ()> {
-    let root = root.as_ref();
     let mut walker = DirectoryWalker {
         files,
         error: false,
@@ -403,7 +538,7 @@ fn gather_files_from_directory_and_subdirectories(
 
 /// Reads the hledger files of a directory and its subdirectories
 struct DirectoryWalker<'f> {
-    files: &'f mut Vec<(FilePathOrStdin, Vec<u8>)>,
+    files: &'f mut Vec<Journal>,
     /// If a directory or a file could not be read
     error: bool,
     /// Rules of the `.gitignore` files of the directories walked, if they
@@ -499,9 +634,8 @@ impl DirectoryWalker<'_> {
             let j = std::ffi::OsStr::new("j");
             if let Some(ext) = path.extension() {
                 if [journal, hledger, j].contains(&ext) {
-                    let file_path = FilePathOrStdin::from(path);
-                    if let Ok(content) = read_file(&file_path) {
-                        self.files.push((file_path, content));
+                    if let Ok(content) = read_file(&path) {
+                        self.files.push((FilePathOrStdin::from(path), content));
                     } else {
                         self.error = true;
                     }
@@ -516,18 +650,18 @@ impl DirectoryWalker<'_> {
 
 #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace"))]
 #[cold]
-fn read_file(file_path: &FilePathOrStdin) -> Result<Vec<u8>, ()> {
-    std::fs::read(file_path).map_err(|e| {
-        eprintln!("Error reading file {file_path}: {e}");
+fn read_file(path: &std::path::Path) -> Result<Vec<u8>, ()> {
+    std::fs::read(path).map_err(|e| {
+        eprintln!("Error reading file {}: {e}", path.display());
     })
 }
 
 #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace"))]
 #[cold]
-fn read_stdin() -> Vec<u8> {
+fn read_stdin() -> Result<Vec<u8>, ()> {
     let mut buffer = Vec::new();
-    _ = std::io::stdin().read_to_end(&mut buffer).map_err(|e| {
-        eprintln!("Error reading from STDIN: {e}");
-    });
-    buffer
+    std::io::stdin()
+        .read_to_end(&mut buffer)
+        .map_err(|e| eprintln!("Error reading from STDIN: {e}"))?;
+    Ok(buffer)
 }

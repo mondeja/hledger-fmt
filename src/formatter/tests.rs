@@ -1,9 +1,4 @@
-use crate::{
-    formatter::{
-        ends_lines_with_crlf, format_bytes, format_content, EndOfLine, FormatJournalOptions,
-    },
-    parser::parse_content,
-};
+use crate::formatter::{format_bytes, EndOfLine, FormatJournalOptions};
 
 /// Add a newline to the end of the string if it doesn't have one.
 ///
@@ -17,14 +12,7 @@ fn with_ending_newline(s: &str) -> String {
 }
 
 fn assert_raw_format(content: &str, expected: &str) {
-    let parsed = parse_content(content.as_bytes()).unwrap();
-    let buffer = format_content(&parsed, ends_lines_with_crlf(content.as_bytes()));
-    // formatting while parsing gives the same result as formatting the tree
-    let streamed = format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
-    assert!(
-        streamed == buffer,
-        "formatting while parsing differs from formatting the tree"
-    );
+    let buffer = format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
     let formatted = String::from_utf8_lossy(&buffer).to_string();
     assert_eq!(formatted, expected, "{}", {
         let mut lines = String::from("\n");
@@ -1388,7 +1376,7 @@ fn entry_values_longer_than_u16_max_bytes() {
         "2026-01-01 x\n    a  1 {} = 2 B\n    b\n",
         "€".repeat(30_000)
     );
-    let formatted = format_content(&parse_content(content.as_bytes()).unwrap(), false);
+    let formatted = format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
     assert!(
         core::str::from_utf8(&formatted).is_ok(),
         "formatted content must be valid UTF-8"
@@ -1406,19 +1394,14 @@ fn formatting_fuzz_corpus_is_idempotent_and_only_changes_whitespace() {
     paths.sort();
     assert!(!paths.is_empty());
 
+    let options = FormatJournalOptions::default();
     for path in paths {
         let file_name = path.file_name().unwrap().to_string_lossy().to_string();
         let content = read_corpus_file(&file_name);
 
-        let crlf = ends_lines_with_crlf(content.as_bytes());
-        let first = format_content(&parse_content(content.as_bytes()).unwrap(), crlf);
-        let second = format_content(&parse_content(&first).unwrap(), crlf);
+        let first = format_bytes(content.as_bytes(), &options).unwrap();
+        let second = format_bytes(&first, &options).unwrap();
         assert!(first == second, "formatting {file_name} is not idempotent");
-        let streamed = format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
-        assert!(
-            streamed == first,
-            "formatting {file_name} while parsing differs from formatting the tree"
-        );
 
         assert!(
             non_whitespace(content.as_bytes()) == non_whitespace(&first),
@@ -1548,8 +1531,8 @@ fn corpus_multicurrency_example() {
 
     assert_format(test_input, expected);
 
-    let parsed = parse_content(content.as_bytes());
-    assert!(parsed.is_ok(), "Failed to parse multicurrency.journal");
+    let formatted = format_bytes(content.as_bytes(), &FormatJournalOptions::default());
+    assert!(formatted.is_ok(), "Failed to parse multicurrency.journal");
 }
 
 #[test]
@@ -1572,8 +1555,8 @@ fn corpus_balance_assertions() {
 
     assert_format(test_input, expected);
 
-    let parsed = parse_content(content.as_bytes());
-    assert!(parsed.is_ok(), "Failed to parse uk-finances.journal");
+    let formatted = format_bytes(content.as_bytes(), &FormatJournalOptions::default());
+    assert!(formatted.is_ok(), "Failed to parse uk-finances.journal");
 }
 
 #[test]
@@ -1600,8 +1583,8 @@ fn corpus_transaction_codes() {
 
     assert_format(test_input, expected);
 
-    let parsed = parse_content(content.as_bytes());
-    assert!(parsed.is_ok(), "Failed to parse uk-finances.journal");
+    let formatted = format_bytes(content.as_bytes(), &FormatJournalOptions::default());
+    assert!(formatted.is_ok(), "Failed to parse uk-finances.journal");
 }
 
 #[test]
@@ -1632,8 +1615,8 @@ fn corpus_stock_trading() {
 
     assert_format(test_input, expected);
 
-    let parsed = parse_content(content.as_bytes());
-    assert!(parsed.is_ok(), "Failed to parse stock-trading.journal");
+    let formatted = format_bytes(content.as_bytes(), &FormatJournalOptions::default());
+    assert!(formatted.is_ok(), "Failed to parse stock-trading.journal");
 }
 
 #[test]
@@ -1647,8 +1630,8 @@ P 2023-01-10 "AAPL" 130.53070068359375 USD
 
     assert_noop_format(test_input);
 
-    let parsed = parse_content(content.as_bytes());
-    assert!(parsed.is_ok(), "Failed to parse stock-trading.journal");
+    let formatted = format_bytes(content.as_bytes(), &FormatJournalOptions::default());
+    assert!(formatted.is_ok(), "Failed to parse stock-trading.journal");
 }
 
 #[test]
@@ -1664,9 +1647,9 @@ commodity USD
 
     assert_noop_format(test_input);
 
-    let parsed = parse_content(content.as_bytes());
+    let formatted = format_bytes(content.as_bytes(), &FormatJournalOptions::default());
     assert!(
-        parsed.is_ok(),
+        formatted.is_ok(),
         "Failed to parse multi-bank-currencies.journal"
     );
 }
@@ -1698,14 +1681,14 @@ fn corpus_virtual_postings() {
 
     assert_format(test_input2, expected2);
 
-    let parsed1 = parse_content(content.as_bytes());
+    let formatted1 = format_bytes(content.as_bytes(), &FormatJournalOptions::default());
     assert!(
-        parsed1.is_ok(),
+        formatted1.is_ok(),
         "Failed to parse multi-bank-currencies.journal"
     );
 
-    let parsed2 = parse_content(uk_content.as_bytes());
-    assert!(parsed2.is_ok(), "Failed to parse uk-finances.journal");
+    let formatted2 = format_bytes(uk_content.as_bytes(), &FormatJournalOptions::default());
+    assert!(formatted2.is_ok(), "Failed to parse uk-finances.journal");
 }
 
 #[test]
@@ -1727,6 +1710,28 @@ fn corpus_custom_directives() {
 
     assert_noop_format(test_input);
 
-    let parsed = parse_content(content.as_bytes());
-    assert!(parsed.is_ok(), "Failed to parse stock-trading.journal");
+    let formatted = format_bytes(content.as_bytes(), &FormatJournalOptions::default());
+    assert!(formatted.is_ok(), "Failed to parse stock-trading.journal");
+}
+
+#[test]
+fn entry_spacing_is_2_at_least() {
+    // hledger needs two spaces between account names and amounts
+    let content = "2015-10-16 food\n  expenses:food      $10 @ 2 EUR ; comment\n  assets\n";
+    let format = |entry_spacing| {
+        let options = FormatJournalOptions::default().with_entry_spacing(entry_spacing);
+        String::from_utf8(format_bytes(content.as_bytes(), &options).unwrap()).unwrap()
+    };
+    let formatted = format(2);
+    assert_eq!(
+        formatted,
+        "2015-10-16 food\n  expenses:food  $10  @  2 EUR  ; comment\n  assets\n"
+    );
+    for entry_spacing in [0, 1] {
+        assert_eq!(format(entry_spacing), formatted, "{entry_spacing}");
+    }
+    assert_eq!(
+        format(3),
+        "2015-10-16 food\n  expenses:food   $10   @   2 EUR   ; comment\n  assets\n"
+    );
 }
