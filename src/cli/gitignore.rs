@@ -11,12 +11,6 @@
 
 use std::{ffi::OsStr, path::Path};
 
-/// If the files and directories ignored by `.gitignore` files are skipped,
-/// configured by the `HLEDGER_FMT_GITIGNORE` environment variable
-pub(super) fn follow_gitignore() -> bool {
-    env_config!("HLEDGER_FMT_GITIGNORE", true)
-}
-
 /// Rules of the repositories that contain the directories being walked
 pub(super) struct GitIgnore {
     /// One frame for each directory being walked, from the root of the walk

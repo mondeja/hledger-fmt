@@ -9,6 +9,11 @@
 - Add the `--stdin-filename` option to pass the path of the journal of STDIN.
 - Exit with a code for each issue, documented in the help.
 
+### Changes
+
+- Remove the `HLEDGER_FMT_GITIGNORE` environment variable. Pass `--no-gitignore`
+  instead.
+
 ### Bug fixes
 
 - Align amounts by their decimal marks as hledger reads them, following the

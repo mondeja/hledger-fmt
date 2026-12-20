@@ -404,9 +404,8 @@ fn read_journals(args: &clap::ArgMatches) -> Result<Vec<Journal>, i32> {
     }
 
     let search_options = SearchOptions {
-        // the option takes precedence over the environment variable
         #[cfg(feature = "gitignore")]
-        gitignore: !args.get_flag("no-gitignore") && gitignore::follow_gitignore(),
+        gitignore: !args.get_flag("no-gitignore"),
     };
     let mut journals = Vec::new();
     let mut error = false;

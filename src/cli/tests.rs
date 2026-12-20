@@ -1235,7 +1235,6 @@ mod gitignore {
             .arg("--fix")
             .arg("--exit-zero-on-changes")
             .args(args)
-            .env_remove("HLEDGER_FMT_GITIGNORE")
             .output()
             .unwrap();
         assert!(
@@ -1353,27 +1352,6 @@ mod gitignore {
         );
     }
 
-    /// `HLEDGER_FMT_GITIGNORE=false` disables following `.gitignore` files.
-    #[cfg(feature = "env")]
-    #[test]
-    fn gitignore_disabled_by_environment_variable() {
-        let dir = tempdir();
-        write_repository(dir.path());
-
-        let output = build_cmd()
-            .current_dir(dir.path())
-            .arg("--fix")
-            .arg("--exit-zero-on-changes")
-            .env("HLEDGER_FMT_GITIGNORE", "false")
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        assert_eq!(
-            formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
-            REPOSITORY_JOURNALS
-        );
-    }
-
     /// With `core.ignoreCase` enabled in the configuration of the repository,
     /// patterns are case insensitive.
     #[test]
@@ -1400,28 +1378,6 @@ mod gitignore {
         write_repository(dir.path());
 
         fix(dir.path(), &["--no-gitignore"]);
-        assert_eq!(
-            formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
-            REPOSITORY_JOURNALS
-        );
-    }
-
-    /// `--no-gitignore` takes precedence over `HLEDGER_FMT_GITIGNORE=true`.
-    #[cfg(feature = "env")]
-    #[test]
-    fn gitignore_option_takes_precedence_over_environment_variable() {
-        let dir = tempdir();
-        write_repository(dir.path());
-
-        let output = build_cmd()
-            .current_dir(dir.path())
-            .arg("--fix")
-            .arg("--exit-zero-on-changes")
-            .arg("--no-gitignore")
-            .env("HLEDGER_FMT_GITIGNORE", "true")
-            .output()
-            .unwrap();
-        assert!(output.status.success());
         assert_eq!(
             formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
             REPOSITORY_JOURNALS

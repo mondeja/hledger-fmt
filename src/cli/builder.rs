@@ -7,8 +7,7 @@ use clap::{value_parser, Arg, ArgAction, Command};
 pub fn build() -> Command {
     #[cfg(feature = "gitignore")]
     let gitignore_help = " Inside git repositories, the files and directories that their \
-        '.gitignore' files ignore are skipped, unless '--no-gitignore' is passed or \
-        the environment variable HLEDGER_FMT_GITIGNORE is 'false'.";
+        '.gitignore' files ignore are skipped, unless '--no-gitignore' is passed.";
     #[cfg(not(feature = "gitignore"))]
     let gitignore_help = "";
 
@@ -80,8 +79,7 @@ pub fn build() -> Command {
             .help(
                 "Don't skip the files and directories ignored by the '.gitignore' \
                  files of git repositories when searching for hledger files in \
-                 directories. Takes precedence over the environment variable \
-                 HLEDGER_FMT_GITIGNORE.",
+                 directories.",
             )
             .action(ArgAction::SetTrue),
     );
