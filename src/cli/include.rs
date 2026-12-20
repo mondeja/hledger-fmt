@@ -78,7 +78,7 @@ fn roots<'j>(
     }
     let canonical_paths: Vec<Option<PathBuf>> = including
         .iter()
-        .map(|(journal, _)| journal.as_ref().canonicalize().ok())
+        .map(|(journal, _)| journal.file().and_then(|path| path.canonicalize().ok()))
         .collect();
     let mut included = Vec::new();
     for ((_, content), canonical) in including.iter().zip(&canonical_paths) {

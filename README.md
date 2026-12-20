@@ -148,6 +148,14 @@ To fix them in place, use the `--fix` option:
 hledger-fmt --fix [FILES]...
 ```
 
+It exits with code:
+
+- `0` if the journals were formatted already, or `--exit-zero-on-changes` is
+  passed.
+- `1` if a journal can't be read, formatted or written, or the arguments are
+  wrong.
+- `2` if some journals were not formatted, also when `--fix` formats them.
+
 See `hledger-fmt --help` for more information.
 
 ### Library

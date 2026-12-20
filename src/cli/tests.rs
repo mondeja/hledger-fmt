@@ -124,6 +124,27 @@ fn no_args_and_no_journals_prints_help() {
     ))
 }
 
+/// Wrong arguments exit with code 1, like other errors, as code 2 means that
+/// journals are not formatted, and `--help` and `--version` with code 0
+#[test]
+fn exit_codes_of_arguments() {
+    for (arg, code) in [
+        ("--wrong", 1),
+        ("--stdin-filename", 1),
+        ("--help", 0),
+        ("--version", 0),
+    ] {
+        let output = init_cmd(&tempdir()).arg(arg).output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{arg}");
+        let printed = if code == 0 {
+            &output.stdout
+        } else {
+            &output.stderr
+        };
+        assert!(!printed.is_empty(), "{arg}");
+    }
+}
+
 /// Walks the current directory and its subdirectories to find hledger journal files.
 #[test]
 fn walks_directory() {
@@ -866,6 +887,29 @@ fn diff_of_last_line_with_carriage_return_without_newline() {
     );
 }
 
+/// The paths of the journals passed with absolute paths are relative to the
+/// current directory in diffs, if they are inside it
+#[test]
+fn diff_paths_relative_to_current_directory() {
+    let dir = tempdir();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    let file = dir.path().join("sub").join("test.journal");
+    std::fs::write(&file, "2015-10-16 food\n  expenses:food     $10\n").unwrap();
+    assert!(file.is_absolute());
+
+    let output = init_cmd(&dir)
+        .arg("--exit-zero-on-changes")
+        .arg(&file)
+        .env_remove("CLICOLOR_FORCE")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("--- a/sub/test.journal\n+++ b/sub/test.journal\n"),
+        "{stderr}"
+    );
+}
+
 /// Diffs keep the bytes that are not valid UTF-8, like formatted contents
 #[test]
 fn diff_keeps_bytes_that_are_not_utf8() {
@@ -1330,10 +1374,7 @@ mod gitignore {
     /// between systems and versions of git
     mod like_git {
         use super::super::{git, git_version};
-        use crate::{
-            cli::{gather_files_from_directory_and_subdirectories, SearchOptions},
-            file_path::FilePathOrStdin,
-        };
+        use crate::cli::{gather_files_from_directory_and_subdirectories, SearchOptions};
         use std::{collections::BTreeSet, io::Write};
 
         /// Journals of the repository of every case, with names valid in all the
@@ -1510,14 +1551,14 @@ mod gitignore {
 
             let mut files = Vec::new();
             let _ = gather_files_from_directory_and_subdirectories(
-                &FilePathOrStdin::from(walked_dir),
+                &walked_dir,
                 &mut files,
                 SearchOptions { gitignore: true },
             );
             let journals = files
                 .iter()
                 .map(|(path, _)| {
-                    let path = path.as_ref().strip_prefix(root).unwrap();
+                    let path = path.file().unwrap().strip_prefix(root).unwrap();
                     let components: Vec<_> = path
                         .components()
                         .map(|component| component.as_os_str().to_string_lossy())

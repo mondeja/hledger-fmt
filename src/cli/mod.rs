@@ -13,7 +13,15 @@ use std::io::Read;
 #[doc(hidden)]
 /// Run the hledger-fmt CLI and return the exit code.
 pub fn run(cmd: clap::Command) -> i32 {
-    let args = cmd.get_matches();
+    let args = match cmd.try_get_matches() {
+        Ok(args) => args,
+        Err(e) => {
+            // wrong arguments exit with code 1, like other errors, instead of
+            // the code 2 of clap, which means that journals are not formatted
+            _ = e.print();
+            return if e.exit_code() == 0 { 0 } else { 1 };
+        }
+    };
 
     // initialize tracing if the feature is enabled and the flag is passed
     #[cfg(feature = "tracing")]
@@ -117,27 +125,23 @@ fn format_journals(journals: &[Journal], options: &Options) -> i32 {
             exitcode = 2;
         }
 
-        // STDIN has no file to write
-        let output = match (options.output, journal) {
-            (Output::Fix, FilePathOrStdin::Stdin(_)) => Output::Formatted,
-            (output, _) => output,
-        };
-        match (output, formatted) {
-            (Output::Fix, Some(formatted)) => {
-                if let Err(e) = std::fs::write(journal, formatted) {
+        match (options.output, journal.file(), formatted) {
+            (Output::Fix, Some(file), Some(formatted)) => {
+                if let Err(e) = std::fs::write(file, formatted) {
                     messages.separate();
                     eprintln!("Error writing file {journal}: {e}");
                     exitcode = 1;
                 }
             }
-            (Output::Formatted, formatted) => {
+            // STDIN has no file to write
+            (Output::Formatted, _, formatted) | (Output::Fix, None, formatted) => {
                 if journals.len() > 1 {
                     messages.header(journal);
                 }
                 write_stdout(formatted.as_deref().unwrap_or(content));
             }
             #[cfg(feature = "diff")]
-            (Output::Diff, Some(formatted)) => {
+            (Output::Diff, _, Some(formatted)) => {
                 messages.separate();
                 print_diff(journal, content, &formatted);
             }
@@ -296,11 +300,9 @@ fn write_colored_diff(
 #[cfg(feature = "diff")]
 fn diff_path(journal: &FilePathOrStdin) -> String {
     let mut path = match journal {
-        FilePathOrStdin::FilePath(path) | FilePathOrStdin::Stdin(Some(path)) => path
-            .strip_prefix(".")
-            .unwrap_or(path)
-            .to_string_lossy()
-            .into_owned(),
+        FilePathOrStdin::FilePath(path) | FilePathOrStdin::Stdin(Some(path)) => {
+            relative_to_current_dir(path).to_string_lossy().into_owned()
+        }
         FilePathOrStdin::Stdin(None) => journal.to_string(),
     };
     #[cfg(windows)]
@@ -311,6 +313,32 @@ fn diff_path(journal: &FilePathOrStdin) -> String {
         path.push('\t');
     }
     path
+}
+
+/// Path relative to the current directory, if it is inside it, like git
+/// writes the paths relative to the root of the repository
+#[cfg(feature = "diff")]
+fn relative_to_current_dir(path: &std::path::Path) -> std::borrow::Cow<'_, std::path::Path> {
+    use std::borrow::Cow;
+
+    if !path.is_absolute() {
+        return Cow::Borrowed(path.strip_prefix(".").unwrap_or(path));
+    }
+    let Ok(current_dir) = std::env::current_dir() else {
+        return Cow::Borrowed(path);
+    };
+    if let Ok(relative) = path.strip_prefix(&current_dir) {
+        return Cow::Borrowed(relative);
+    }
+    // with their symbolic links resolved, like `/var` in macOS, and their
+    // short names expanded, like in Windows
+    let (Ok(canonical), Ok(current_dir)) = (path.canonicalize(), current_dir.canonicalize()) else {
+        return Cow::Borrowed(path);
+    };
+    match canonical.strip_prefix(current_dir) {
+        Ok(relative) => Cow::Owned(relative.to_path_buf()),
+        Err(_) => Cow::Borrowed(path),
+    }
 }
 
 /// Write a line of a diff and, if it doesn't end with a newline, like the
@@ -361,9 +389,8 @@ fn read_journals(args: &clap::ArgMatches) -> Result<Vec<Journal>, ()> {
     let mut journals = Vec::new();
     let mut error = false;
     if paths.is_empty() {
-        let current_dir = FilePathOrStdin::from(std::path::PathBuf::from("."));
         error = gather_files_from_directory_and_subdirectories(
-            &current_dir,
+            std::path::Path::new("."),
             &mut journals,
             search_options,
         )
@@ -403,15 +430,10 @@ fn read_path(
     search_options: SearchOptions,
 ) -> Result<(), ()> {
     if path.is_dir() {
-        gather_files_from_directory_and_subdirectories(
-            &FilePathOrStdin::from(path.to_path_buf()),
-            journals,
-            search_options,
-        )
+        gather_files_from_directory_and_subdirectories(path, journals, search_options)
     } else if path.is_file() {
-        let file = FilePathOrStdin::from(path.to_path_buf());
-        let content = read_file(&file)?;
-        journals.push((file, content));
+        let content = read_file(path)?;
+        journals.push((FilePathOrStdin::from(path.to_path_buf()), content));
         Ok(())
     } else if !path.exists() {
         eprintln!("Path {:?} does not exist.", path.display());
@@ -438,11 +460,10 @@ struct SearchOptions {
 /// Search for hledger files in the passed directory and its subdirectories
 #[cold]
 fn gather_files_from_directory_and_subdirectories(
-    root: &FilePathOrStdin,
+    root: &std::path::Path,
     files: &mut Vec<Journal>,
     #[cfg_attr(not(feature = "gitignore"), allow(unused_variables))] options: SearchOptions,
 ) -> Result<(), ()> {
-    let root = root.as_ref();
     let mut walker = DirectoryWalker {
         files,
         error: false,
@@ -558,9 +579,8 @@ impl DirectoryWalker<'_> {
             let j = std::ffi::OsStr::new("j");
             if let Some(ext) = path.extension() {
                 if [journal, hledger, j].contains(&ext) {
-                    let file_path = FilePathOrStdin::from(path);
-                    if let Ok(content) = read_file(&file_path) {
-                        self.files.push((file_path, content));
+                    if let Ok(content) = read_file(&path) {
+                        self.files.push((FilePathOrStdin::from(path), content));
                     } else {
                         self.error = true;
                     }
@@ -575,9 +595,9 @@ impl DirectoryWalker<'_> {
 
 #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace"))]
 #[cold]
-fn read_file(file_path: &FilePathOrStdin) -> Result<Vec<u8>, ()> {
-    std::fs::read(file_path).map_err(|e| {
-        eprintln!("Error reading file {file_path}: {e}");
+fn read_file(path: &std::path::Path) -> Result<Vec<u8>, ()> {
+    std::fs::read(path).map_err(|e| {
+        eprintln!("Error reading file {}: {e}", path.display());
     })
 }
 

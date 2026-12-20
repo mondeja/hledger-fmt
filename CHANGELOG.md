@@ -8,22 +8,19 @@
   `lf` or `crlf`, instead of like the first line of each journal (`auto`).
 - Add the `--stdin-filename` option to pass the path of the journal of STDIN.
 
-### Changes
-
-- Print unified diffs, with 3 lines around the changes, which `git apply`
-  applies, instead of all the lines of the journals.
-
 ### Bug fixes
 
 - Align amounts by their decimal marks as hledger reads them, following the
   `decimal-mark`, `commodity` and `D` directives, also the ones of the journals
   that include them, and the `commodity` directives of included files.
+- Print unified diffs, with 3 lines around the changes, which `git apply`
+  applies, instead of all the lines of the journals.
 - Keep together the amounts with spaces between their digits, like `1 000,25 EUR`,
   which hledger reads as digit group marks, instead of adding spaces inside them.
 - Read the directive of the first line of journals that start with a byte
   order mark, which hledger ignores, keeping the mark.
 - Keep the CRLF line endings of journals, like the ones written on Windows,
-  instead of changing them to LF. The lines end like the first one.
+  instead of changing them to LF. The lines end like the first one by default.
 - Enable the features that the `env`, `manpages` and `tracing` features need,
   so they build without the default features.
 

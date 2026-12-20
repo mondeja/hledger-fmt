@@ -12,6 +12,16 @@ pub fn build() -> Command {
     #[cfg(not(feature = "gitignore"))]
     let gitignore_help = "";
 
+    #[cfg(feature = "diff")]
+    let fix_help = "Fix the files in place. WARNING: this is a potentially destructive \
+        operation, make sure to make a backup of your files or print the diff first. \
+        If not passed, hledger-fmt will print the diff between the original and the \
+        formatted file.";
+    #[cfg(not(feature = "diff"))]
+    let fix_help = "Fix the files in place. WARNING: this is a potentially destructive \
+        operation, make sure to make a backup of your files first. If not passed, \
+        hledger-fmt will print the formatted files.";
+
     let cmd = Command::new("hledger-fmt")
         .long_about("An opinionated hledger's journal files formatter.")
         .override_usage("hledger-fmt [OPTIONS] [FILES]...\n")
@@ -35,12 +45,7 @@ pub fn build() -> Command {
         .arg(
             Arg::new("fix")
                 .long("fix")
-                .help(
-                    "Fix the files in place. WARNING: this is a potentially destructive \
-           operation, make sure to make a backup of your files or print the diff \
-           first. If not passed, hledger-fmt will print the diff between the \
-           original and the formatted file.",
-                )
+                .help(fix_help)
                 .action(ArgAction::SetTrue),
         )
         .arg(

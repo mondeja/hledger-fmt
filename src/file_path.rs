@@ -6,19 +6,19 @@ pub(crate) enum FilePathOrStdin {
 }
 
 impl FilePathOrStdin {
+    /// Path of the file to read and write, none for STDIN, even if
+    /// `--stdin-filename` passes the path of its journal
+    pub(crate) fn file(&self) -> Option<&std::path::Path> {
+        match self {
+            FilePathOrStdin::FilePath(path) => Some(path),
+            FilePathOrStdin::Stdin(_) => None,
+        }
+    }
+
     pub fn to_string_lossy(&self) -> std::borrow::Cow<'_, str> {
         match self {
             FilePathOrStdin::FilePath(p) | FilePathOrStdin::Stdin(Some(p)) => p.to_string_lossy(),
             FilePathOrStdin::Stdin(None) => std::borrow::Cow::Borrowed("<stdin>"),
-        }
-    }
-}
-
-impl AsRef<std::path::Path> for FilePathOrStdin {
-    fn as_ref(&self) -> &std::path::Path {
-        match self {
-            FilePathOrStdin::FilePath(path_buf) => path_buf.as_ref(),
-            FilePathOrStdin::Stdin(_) => unreachable!(),
         }
     }
 }
