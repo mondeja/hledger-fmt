@@ -48,6 +48,7 @@ diff = ["dep:similar"]
 manpages = ["dep:clap_mangen"]
 cli = ["dep:clap", "std"]
 env = []
+gitignore = ["cli"]
 bench = []
 tracing = [
   "dep:tracing",

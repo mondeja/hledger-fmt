@@ -1,5 +1,7 @@
 #[doc(hidden)]
 pub mod builder;
+#[cfg(feature = "gitignore")]
+mod gitignore;
 #[cfg(test)]
 mod tests;
 
@@ -44,7 +46,12 @@ pub fn run(cmd: clap::Command) -> i32 {
         Vec::with_capacity(0)
     };
 
-    let mut exitcode = gather_input_files(&files_arg, stdin, &mut files);
+    let search_options = SearchOptions {
+        // the option takes precedence over the environment variable
+        #[cfg(feature = "gitignore")]
+        gitignore: !args.get_flag("no-gitignore") && gitignore::follow_gitignore(),
+    };
+    let mut exitcode = gather_input_files(&files_arg, stdin, &mut files, search_options);
     if exitcode != 0 {
         return exitcode;
     }
@@ -248,6 +255,7 @@ fn gather_input_files(
     files_arg: &[FilePathOrStdin],
     stdin: Vec<u8>,
     files: &mut Vec<(FilePathOrStdin, Vec<u8>)>,
+    search_options: SearchOptions,
 ) -> i32 {
     let mut exitcode = 0;
 
@@ -256,6 +264,7 @@ fn gather_input_files(
             if gather_files_from_directory_and_subdirectories(
                 &FilePathOrStdin::FilePath(std::path::PathBuf::from(".")),
                 files,
+                search_options,
             )
             .is_err()
             {
@@ -273,7 +282,13 @@ fn gather_input_files(
             for file_path in files_arg {
                 let path = file_path.as_ref();
                 if path.is_dir() {
-                    if gather_files_from_directory_and_subdirectories(file_path, files).is_err() {
+                    if gather_files_from_directory_and_subdirectories(
+                        file_path,
+                        files,
+                        search_options,
+                    )
+                    .is_err()
+                    {
                         exitcode = 1;
                     }
                     break;
@@ -320,76 +335,149 @@ fn gather_input_files(
     exitcode
 }
 
+/// Options to search for hledger files in directories
+#[derive(Clone, Copy)]
+struct SearchOptions {
+    /// If the files and directories ignored by `.gitignore` files are skipped
+    #[cfg(feature = "gitignore")]
+    gitignore: bool,
+}
+
 /// Search for hledger files in the passed directory and its subdirectories
 #[cold]
-fn gather_files_from_directory_and_subdirectories<'a>(
-    root: &'a FilePathOrStdin,
-    files: &'a mut Vec<(FilePathOrStdin, Vec<u8>)>,
+fn gather_files_from_directory_and_subdirectories(
+    root: &FilePathOrStdin,
+    files: &mut Vec<(FilePathOrStdin, Vec<u8>)>,
+    #[cfg_attr(not(feature = "gitignore"), allow(unused_variables))] options: SearchOptions,
 ) -> Result<(), ()> {
-    let mut error = false;
+    let root = root.as_ref();
+    let mut walker = DirectoryWalker {
+        files,
+        error: false,
+        #[cfg(feature = "gitignore")]
+        gitignore: options
+            .gitignore
+            .then(|| gitignore::GitIgnore::for_root(root)),
+    };
+    walker.walk(root);
 
-    let journal = std::ffi::OsStr::new("journal");
-    let hledger = std::ffi::OsStr::new("hledger");
-    let j = std::ffi::OsStr::new("j");
-
-    match std::fs::read_dir(root) {
-        Ok(read_dir_result) => {
-            for maybe_entry in read_dir_result {
-                match maybe_entry {
-                    Ok(entry) => {
-                        let path = entry.path();
-                        let (is_dir, is_file, is_symlink) = match entry.file_type() {
-                            Ok(file_type) if !file_type.is_symlink() => {
-                                (file_type.is_dir(), file_type.is_file(), false)
-                            }
-                            _ => (path.is_dir(), path.is_file(), path.is_symlink()),
-                        };
-                        if is_dir {
-                            if gather_files_from_directory_and_subdirectories(
-                                &FilePathOrStdin::from(path),
-                                files,
-                            )
-                            .is_err()
-                            {
-                                error = true;
-                            }
-                        } else if is_file {
-                            let ext = path.extension();
-                            if let Some(ext) = ext {
-                                if [journal, hledger, j].contains(&ext) {
-                                    let file_path = FilePathOrStdin::from(path);
-                                    let maybe_file_content = read_file(&file_path);
-                                    if let Ok(content) = maybe_file_content {
-                                        files.push((file_path, content));
-                                    } else {
-                                        error = true;
-                                    }
-                                }
-                            }
-                        } else if is_symlink {
-                            eprintln!(
-                                "Path {path:?} is a symlink. Symbolic links are not supported."
-                            );
-                            error = true;
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Error reading directory {root}: {e}");
-                        error = true;
-                    }
-                }
-            }
-        }
-        Err(e) => {
-            eprintln!("Error reading directory {root}: {e}");
-            error = true;
-        }
-    }
-
-    if error {
+    if walker.error {
         Err(())
     } else {
         Ok(())
+    }
+}
+
+/// Reads the hledger files of a directory and its subdirectories
+struct DirectoryWalker<'f> {
+    files: &'f mut Vec<(FilePathOrStdin, Vec<u8>)>,
+    /// If a directory or a file could not be read
+    error: bool,
+    /// Rules of the `.gitignore` files of the directories walked, if they
+    /// are followed
+    #[cfg(feature = "gitignore")]
+    gitignore: Option<gitignore::GitIgnore>,
+}
+
+impl DirectoryWalker<'_> {
+    /// Walk a directory
+    fn walk(&mut self, dir: &std::path::Path) {
+        let read_dir = match std::fs::read_dir(dir) {
+            Ok(read_dir) => read_dir,
+            Err(e) => {
+                eprintln!("Error reading directory {}: {e}", dir.display());
+                self.error = true;
+                return;
+            }
+        };
+
+        #[cfg(feature = "gitignore")]
+        if self.gitignore.is_some() {
+            self.walk_following_gitignore(dir, read_dir);
+            return;
+        }
+
+        for maybe_entry in read_dir {
+            match maybe_entry {
+                Ok(entry) => self.visit(entry.path(), entry.file_type()),
+                Err(e) => {
+                    eprintln!("Error reading directory {}: {e}", dir.display());
+                    self.error = true;
+                }
+            }
+        }
+    }
+
+    /// Walk a directory, skipping the entries that `.gitignore` files ignore
+    #[cfg(feature = "gitignore")]
+    fn walk_following_gitignore(&mut self, dir: &std::path::Path, read_dir: std::fs::ReadDir) {
+        // the entries are read first to know if the directory is the root of
+        // a repository or has a `.gitignore` file
+        let mut entries = Vec::new();
+        for maybe_entry in read_dir {
+            match maybe_entry {
+                Ok(entry) => entries.push((entry.path(), entry.file_type())),
+                Err(e) => {
+                    eprintln!("Error reading directory {}: {e}", dir.display());
+                    self.error = true;
+                }
+            }
+        }
+        let has_entry = |name: &str| {
+            entries
+                .iter()
+                .any(|(path, _)| path.file_name() == Some(name.as_ref()))
+        };
+        let (git, gitignore_file) = (has_entry(".git"), has_entry(".gitignore"));
+        if let Some(gitignore) = &mut self.gitignore {
+            gitignore.enter(dir, git, gitignore_file);
+        }
+
+        for (path, file_type) in entries {
+            // like for git, symbolic links to directories are not directories
+            let is_dir = matches!(&file_type, Ok(file_type) if file_type.is_dir());
+            let name = path.file_name().unwrap_or_default();
+            if let Some(gitignore) = &mut self.gitignore {
+                if gitignore.is_ignored(name, is_dir) {
+                    continue;
+                }
+            }
+            self.visit(path, file_type);
+        }
+
+        if let Some(gitignore) = &mut self.gitignore {
+            gitignore.leave();
+        }
+    }
+
+    /// Walk a directory or read a hledger file
+    fn visit(&mut self, path: std::path::PathBuf, file_type: std::io::Result<std::fs::FileType>) {
+        let (is_dir, is_file, is_symlink) = match file_type {
+            Ok(file_type) if !file_type.is_symlink() => {
+                (file_type.is_dir(), file_type.is_file(), false)
+            }
+            _ => (path.is_dir(), path.is_file(), path.is_symlink()),
+        };
+        if is_dir {
+            self.walk(&path);
+        } else if is_file {
+            let journal = std::ffi::OsStr::new("journal");
+            let hledger = std::ffi::OsStr::new("hledger");
+            let j = std::ffi::OsStr::new("j");
+            if let Some(ext) = path.extension() {
+                if [journal, hledger, j].contains(&ext) {
+                    let file_path = FilePathOrStdin::from(path);
+                    if let Ok(content) = read_file(&file_path) {
+                        self.files.push((file_path, content));
+                    } else {
+                        self.error = true;
+                    }
+                }
+            }
+        } else if is_symlink {
+            eprintln!("Path {path:?} is a symlink. Symbolic links are not supported.");
+            self.error = true;
+        }
     }
 }
 

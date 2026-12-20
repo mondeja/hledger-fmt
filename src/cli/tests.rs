@@ -310,3 +310,239 @@ fn formatted_journal() {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
     }
 }
+
+#[cfg(feature = "gitignore")]
+const UNFORMATTED_JOURNAL: &str = "2015-10-16 food\n  expenses:food     $10\n";
+#[cfg(feature = "gitignore")]
+const FORMATTED_JOURNAL: &str = "2015-10-16 food\n  expenses:food  $10\n";
+
+/// Write files in a directory, creating their directories, unformatted
+/// journals if their content is not given
+#[cfg(feature = "gitignore")]
+fn write_files(dir: &std::path::Path, files: &[&str]) {
+    for file in files {
+        let (path, content) = file.split_once(':').unwrap_or((file, UNFORMATTED_JOURNAL));
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content.replace("\\n", "\n")).unwrap();
+    }
+}
+
+/// Paths of the journals of a directory that are formatted
+#[cfg(feature = "gitignore")]
+fn formatted_journals<'p>(dir: &std::path::Path, journals: &[&'p str]) -> Vec<&'p str> {
+    journals
+        .iter()
+        .filter(|path| std::fs::read_to_string(dir.join(path)).unwrap() == FORMATTED_JOURNAL)
+        .copied()
+        .collect()
+}
+
+/// Run hledger-fmt with `--fix` in a directory, following `.gitignore` files
+#[cfg(feature = "gitignore")]
+fn fix(dir: &std::path::Path, args: &[&str]) {
+    let output = build_cmd()
+        .current_dir(dir)
+        .arg("--fix")
+        .arg("--exit-zero-on-changes")
+        .args(args)
+        .env_remove("HLEDGER_FMT_GITIGNORE")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Journals of a repository with `.gitignore` files and `info/exclude`
+#[cfg(feature = "gitignore")]
+const REPOSITORY_JOURNALS: [&str; 10] = [
+    "a.journal",
+    "ignored.journal",
+    "excluded.journal",
+    "ignored/b.journal",
+    "c.hledger",
+    "kept.hledger",
+    "sub/c.hledger",
+    "sub/d.journal",
+    "sub/e.journal",
+    ".git/f.journal",
+];
+
+#[cfg(feature = "gitignore")]
+fn write_repository(dir: &std::path::Path) {
+    write_files(
+        dir,
+        &[
+            ".git/info/exclude:excluded.journal\\n",
+            ".gitignore:ignored.journal\\nignored/\\n*.hledger\\n!kept.hledger\\n",
+            "sub/.gitignore:!c.hledger\\nd.journal\\n",
+        ],
+    );
+    write_files(dir, &REPOSITORY_JOURNALS);
+}
+
+/// The files and directories ignored by the `.gitignore` files and
+/// `info/exclude` of a repository are skipped, like by git, and so is `.git`.
+#[cfg(feature = "gitignore")]
+#[test]
+fn gitignore_skips_ignored_files() {
+    let dir = tempdir();
+    write_repository(dir.path());
+
+    fix(dir.path(), &[]);
+    assert_eq!(
+        formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
+        [
+            "a.journal",
+            "kept.hledger",
+            "sub/c.hledger",
+            "sub/e.journal"
+        ]
+    );
+}
+
+/// The rules of the `.gitignore` files of the parent directories apply when
+/// walking a subdirectory, which is walked even if they ignore it.
+#[cfg(feature = "gitignore")]
+#[test]
+fn gitignore_of_parent_directories() {
+    let dir = tempdir();
+    write_repository(dir.path());
+
+    fix(&dir.path().join("sub"), &[]);
+    assert_eq!(
+        formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
+        ["sub/c.hledger", "sub/e.journal"]
+    );
+
+    fix(&dir.path().join("ignored"), &[]);
+    assert_eq!(
+        formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
+        ["ignored/b.journal", "sub/c.hledger", "sub/e.journal"]
+    );
+}
+
+/// Files passed are formatted even if ignored.
+#[cfg(feature = "gitignore")]
+#[test]
+fn gitignore_doesnt_skip_files_passed() {
+    let dir = tempdir();
+    write_repository(dir.path());
+
+    fix(dir.path(), &["ignored.journal", "c.hledger"]);
+    assert_eq!(
+        formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
+        ["ignored.journal", "c.hledger"]
+    );
+}
+
+/// Outside repositories `.gitignore` files are not followed, and inside
+/// nested repositories only their own rules apply.
+#[cfg(feature = "gitignore")]
+#[test]
+fn gitignore_only_inside_repositories() {
+    let journals = ["a.journal", "nested/a.journal", "nested/b.journal"];
+
+    let dir = tempdir();
+    write_files(dir.path(), &[".gitignore:a.journal\\n"]);
+    write_files(dir.path(), &journals);
+    fix(dir.path(), &[]);
+    assert_eq!(formatted_journals(dir.path(), &journals), journals);
+
+    let dir = tempdir();
+    write_files(
+        dir.path(),
+        &[
+            ".git/HEAD:",
+            ".gitignore:a.journal\\n",
+            "nested/.git/HEAD:",
+            "nested/.gitignore:b.journal\\n",
+        ],
+    );
+    write_files(dir.path(), &journals);
+    fix(dir.path(), &[]);
+    assert_eq!(
+        formatted_journals(dir.path(), &journals),
+        ["nested/a.journal"]
+    );
+}
+
+/// `HLEDGER_FMT_GITIGNORE=false` disables following `.gitignore` files.
+#[cfg(all(feature = "gitignore", feature = "env"))]
+#[test]
+fn gitignore_disabled_by_environment_variable() {
+    let dir = tempdir();
+    write_repository(dir.path());
+
+    let output = build_cmd()
+        .current_dir(dir.path())
+        .arg("--fix")
+        .arg("--exit-zero-on-changes")
+        .env("HLEDGER_FMT_GITIGNORE", "false")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
+        REPOSITORY_JOURNALS
+    );
+}
+
+/// With `core.ignoreCase` enabled in the configuration of the repository,
+/// patterns are case insensitive.
+#[cfg(feature = "gitignore")]
+#[test]
+fn gitignore_ignore_case() {
+    let journals = ["a.journal", "b.hledger"];
+    for (ignore_case, expected) in [(false, &journals[..]), (true, &journals[1..])] {
+        let dir = tempdir();
+        let config = format!(".git/config:[core]\\nignorecase = {ignore_case}\\n");
+        write_files(dir.path(), &[&config, ".gitignore:*.JOURNAL\\n"]);
+        write_files(dir.path(), &journals);
+        fix(dir.path(), &[]);
+        assert_eq!(
+            formatted_journals(dir.path(), &journals),
+            expected,
+            "core.ignoreCase={ignore_case}"
+        );
+    }
+}
+
+/// `--no-gitignore` disables following `.gitignore` files.
+#[cfg(feature = "gitignore")]
+#[test]
+fn gitignore_disabled_by_option() {
+    let dir = tempdir();
+    write_repository(dir.path());
+
+    fix(dir.path(), &["--no-gitignore"]);
+    assert_eq!(
+        formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
+        REPOSITORY_JOURNALS
+    );
+}
+
+/// `--no-gitignore` takes precedence over `HLEDGER_FMT_GITIGNORE=true`.
+#[cfg(all(feature = "gitignore", feature = "env"))]
+#[test]
+fn gitignore_option_takes_precedence_over_environment_variable() {
+    let dir = tempdir();
+    write_repository(dir.path());
+
+    let output = build_cmd()
+        .current_dir(dir.path())
+        .arg("--fix")
+        .arg("--exit-zero-on-changes")
+        .arg("--no-gitignore")
+        .env("HLEDGER_FMT_GITIGNORE", "true")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
+        REPOSITORY_JOURNALS
+    );
+}

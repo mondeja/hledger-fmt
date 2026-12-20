@@ -2,6 +2,17 @@
 
 ## Unreleased - [0.3.11]
 
+### New features
+
+- Add the `gitignore` feature to skip the files and directories ignored by the
+  `.gitignore` files of git repositories, and their `info/exclude` files, when
+  searching for journals in directories, following the rules of git, also
+  matching them case insensitively if `core.ignoreCase` is enabled. It can be
+  disabled with the new `--no-gitignore` option, or with the
+  `HLEDGER_FMT_GITIGNORE` environment variable set to `false`, at compile time
+  or, with the `env` feature, at run time. The option takes precedence over the
+  environment variable.
+
 ### Enhancements
 
 - Format journals while parsing them, block by block, instead of building the
