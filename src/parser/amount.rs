@@ -76,10 +76,38 @@ impl<'a> DecimalMarks<'a> {
     /// an included journal, as hledger declares them in the journal that
     /// includes it
     #[cfg(feature = "cli")]
-    pub(super) fn declare_included(&mut self, included: &DecimalMarks) {
+    pub(crate) fn declare_included(&mut self, included: &DecimalMarks) {
         for (commodity, mark) in &included.commodities {
             self.declare(Cow::Owned(commodity.to_vec()), *mark);
         }
+    }
+
+    /// Copy of the decimal marks that doesn't borrow the journal that
+    /// declares them
+    #[cfg(feature = "cli")]
+    pub(crate) fn to_static(&self) -> DecimalMarks<'static> {
+        let mut copy = DecimalMarks {
+            all: self.all,
+            commodities: Vec::with_capacity(self.commodities.len()),
+            default: self.default,
+        };
+        copy.declare_included(self);
+        copy
+    }
+
+    /// Decimal marks of an included journal, which inherits these ones, of
+    /// the journal that includes it, with the ones that it declares
+    #[cfg(feature = "cli")]
+    pub(crate) fn overlaid(&self, declared: &DecimalMarks) -> DecimalMarks<'static> {
+        let mut overlaid = self.to_static();
+        if declared.all.is_some() {
+            overlaid.all = declared.all;
+        }
+        if declared.default.is_some() {
+            overlaid.default = declared.default;
+        }
+        overlaid.declare_included(declared);
+        overlaid
     }
 
     /// Read the decimal mark of a sample amount of a commodity

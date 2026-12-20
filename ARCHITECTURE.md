@@ -106,8 +106,8 @@ copied.
    splits each amount by its decimal mark, known like hledger knows it: the
    one declared by the `decimal-mark`, `commodity` and `D` directives read
    before, including the `commodity` directives of the files included before
-   when the sink reads them, or otherwise inferred from the separators of the
-   number.
+   when the sink reads them and the directives inherited from the journals
+   that include it, or otherwise inferred from the separators of the number.
 
 Error handling is incremental: the parser reports the first syntax issue with
 line/column metadata (`errors::SyntaxError`), and the partially formatted
@@ -153,10 +153,15 @@ re-scans slices to compute display widths.
   files that would include themselves, and matching glob patterns like the
   Glob library of hledger (`*`, `?`, bracket expressions, `<m-n>` number
   ranges and `**`, with its rules for names that start with a period), sorted
-  by path. Each one is parsed with a sink that only keeps the decimal marks
-  declared by its `commodity` directives and by the files that it includes.
-  After a cycle, where hledger fails, included files are not read, instead of
-  reading the files of the cycle in all their orders.
+  by path. Each one is parsed once per run, with a sink that only keeps the
+  decimal marks declared by its `commodity` directives and by the files that
+  it includes, which don't depend on the journal that includes it. After a
+  cycle, where hledger fails, included files are not read, instead of reading
+  the files of the cycle in all their orders.
+  Before formatting more than one journal, the CLI reads the ones that
+  include others and are not included by the others, like hledger, to know
+  the decimal marks that the included files inherit from the first journal
+  that includes them, which the parser declares before formatting them.
   The library functions don't read included files, as they don't know the
   path of the journal.
 - **Gitignore rules (`src/cli/gitignore.rs`, `gitignore` feature)** – while

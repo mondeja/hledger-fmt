@@ -110,12 +110,14 @@ pub(crate) fn format_bytes(
 /// formatted content.
 ///
 /// The files included by `include` directives are read to know the decimal
-/// marks that they declare, if given.
+/// marks that they declare, if given, and the decimal marks that the journal
+/// inherits from the journals that include it are declared before it.
 #[cfg(feature = "cli")]
 pub(crate) fn format_bytes_if_changed<'c>(
     content: &'c [u8],
     opts: &FormatJournalOptions,
     included_files: Option<&'c mut dyn IncludedFiles>,
+    inherited: DecimalMarks<'c>,
 ) -> Result<Option<Vec<u8>>, SyntaxError> {
     let mut sink = FormatterSink {
         buffer: Vec::with_capacity(COMPARED_CHUNK_LENGTH * 2),
@@ -127,7 +129,7 @@ pub(crate) fn format_bytes_if_changed<'c>(
         estimated_length: opts.estimated_length,
         included_files,
     };
-    crate::parser::parse_into(content, &mut sink)?;
+    crate::parser::parse_into_with(content, &mut sink, inherited)?;
     sink.compare();
     Ok(match sink.unchanged {
         Some(Unchanged { content, compared }) if compared == content.len() => None,
@@ -243,7 +245,7 @@ impl<'a> JournalSink<'a> for FormatterSink<'_> {
     #[inline]
     fn include(&mut self, files: &'a [u8], decimal_marks: &mut DecimalMarks<'a>) {
         if let Some(included_files) = self.included_files.as_deref_mut() {
-            included_files.declare_decimal_marks(files, decimal_marks);
+            included_files.include(files, decimal_marks);
         }
     }
 }

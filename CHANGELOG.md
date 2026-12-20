@@ -5,8 +5,9 @@
 ### Bug fixes
 
 - Align amounts by their decimal marks as hledger reads them, following the
-  `decimal-mark`, `commodity` and `D` directives, and the `commodity`
-  directives of included files.
+  `decimal-mark`, `commodity` and `D` directives, also the ones of the
+  journals that include them, and the `commodity` directives of included
+  files.
 
 ## 2026-12-20 - [0.4.0]
 

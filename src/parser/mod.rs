@@ -267,8 +267,12 @@ struct ParserTempData<'a> {
 }
 
 impl<'a> ParserTempData<'a> {
-    fn new() -> Self {
-        Self::default()
+    /// Temporary data of a journal with the decimal marks declared before it
+    fn with_decimal_marks(decimal_marks: DecimalMarks<'a>) -> Self {
+        Self {
+            decimal_marks,
+            ..Self::default()
+        }
     }
 }
 
@@ -306,13 +310,14 @@ pub(crate) trait JournalSink<'a> {
 
 /// Files included by `include` directives, which hledger reads as if their
 /// content were in the place of the directives, so the decimal marks declared
-/// by their `commodity` directives apply to the amounts after them
+/// by their `commodity` directives apply to the amounts after them, and the
+/// ones declared before apply to their amounts
 #[cfg(feature = "cli")]
 pub(crate) trait IncludedFiles {
-    /// Declare the decimal marks declared by the `commodity` directives of
-    /// the files that an `include` directive includes, given their path or
-    /// glob pattern
-    fn declare_decimal_marks(&mut self, files: &[u8], decimal_marks: &mut DecimalMarks<'_>);
+    /// Read the files that an `include` directive includes, given their path
+    /// or glob pattern and the decimal marks declared before it, declaring
+    /// the ones declared by their `commodity` directives
+    fn include(&mut self, files: &[u8], decimal_marks: &mut DecimalMarks<'_>);
 }
 
 /// Declare the decimal marks declared by the `commodity` directives of an
@@ -372,8 +377,7 @@ impl<'a> JournalSink<'a> for IncludedJournalSink<'_, '_, '_> {
 
     #[inline]
     fn include(&mut self, files: &'a [u8], decimal_marks: &mut DecimalMarks<'a>) {
-        self.included_files
-            .declare_decimal_marks(files, decimal_marks);
+        self.included_files.include(files, decimal_marks);
     }
 
     #[inline]
@@ -484,6 +488,18 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
     bytes: &'a [u8],
     sink: &mut S,
 ) -> Result<(), errors::SyntaxError> {
+    parse_into_with(bytes, sink, DecimalMarks::default())
+}
+
+/// Parse a journal content like [`parse_into`], with the decimal marks
+/// declared before it, like the ones that included files inherit from the
+/// journals that include them
+#[inline(always)]
+pub(crate) fn parse_into_with<'a, S: JournalSink<'a>>(
+    bytes: &'a [u8],
+    sink: &mut S,
+    decimal_marks: DecimalMarks<'a>,
+) -> Result<(), errors::SyntaxError> {
     #[cfg(any(test, feature = "tracing"))]
     {
         // TODO: if not using here, the `bytes` argument is propagared to all children
@@ -498,7 +514,7 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
 
     // start of the content of the current multiline comment, none outside them
     let mut multiline_comment_start: Option<usize> = None;
-    let mut data = ParserTempData::new();
+    let mut data = ParserTempData::with_decimal_marks(decimal_marks);
 
     let mut lineno = 1;
     let mut byteno = 0;

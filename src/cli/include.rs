@@ -1,24 +1,146 @@
 //! Files included by the `include` directives of the formatted journals,
 //! which are found and read like hledger 2.0 does, to know the decimal marks
-//! that their `commodity` directives declare.
+//! that their `commodity` directives declare and the ones that they inherit
+//! from the journals that include them.
 
 use crate::file_path::FilePathOrStdin;
 use crate::parser::{declare_included_decimal_marks, DecimalMarks, IncludedFiles};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Files included by a formatted journal, read when its `include`
-/// directives are parsed
+/// Decimal marks of the files read for the journals formatted by a run of
+/// the CLI, by their canonical paths
+#[derive(Default)]
+pub(super) struct Journals {
+    /// Decimal marks that the files inherit from the first journal that
+    /// includes them, which hledger declares before reading them
+    inherited: HashMap<PathBuf, DecimalMarks<'static>>,
+    /// Decimal marks declared by the `commodity` directives of the included
+    /// files and of the files that they include, which don't depend on the
+    /// journal that includes them, so each file is read once
+    declared: HashMap<PathBuf, DecimalMarks<'static>>,
+}
+
+impl Journals {
+    /// Read the journals to format that include others and aren't included
+    /// by others, if there are more journals to format, to know the decimal
+    /// marks that these ones inherit from them
+    pub(super) fn read(journals: &[(FilePathOrStdin, Vec<u8>)]) -> Self {
+        let mut read = Self::default();
+        if journals.len() < 2 {
+            return read;
+        }
+        let including: Vec<(&FilePathOrStdin, &[u8])> = journals
+            .iter()
+            .filter(|(journal, content)| {
+                matches!(journal, FilePathOrStdin::FilePath(_)) && has_include_directive(content)
+            })
+            .map(|(journal, content)| (journal, &content[..]))
+            .collect();
+        for (journal, content) in roots(including) {
+            let mut includes = Includes::new(journal, &mut read);
+            declare_included_decimal_marks(content, &mut includes, &mut DecimalMarks::default());
+        }
+        read
+    }
+
+    /// Decimal marks that a journal to format inherits from the journals
+    /// that include it
+    pub(super) fn inherited(&mut self, journal: &FilePathOrStdin) -> DecimalMarks<'static> {
+        if self.inherited.is_empty() {
+            return DecimalMarks::default();
+        }
+        let FilePathOrStdin::FilePath(path) = journal else {
+            return DecimalMarks::default();
+        };
+        path.canonicalize()
+            .ok()
+            .and_then(|canonical| self.inherited.remove(&canonical))
+            .unwrap_or_default()
+    }
+}
+
+/// If a journal has `include` directives, maybe inside comments
+fn has_include_directive(content: &[u8]) -> bool {
+    memchr::memmem::find_iter(content, b"include").any(|start| {
+        (start == 0 || content[start - 1] == b'\n')
+            && matches!(content.get(start + 7), Some(b' ' | b'\t'))
+    })
+}
+
+/// The journals that include others that are not included by the others,
+/// or all of them if each one is included by another, in a cycle
+fn roots<'j>(
+    including: Vec<(&'j FilePathOrStdin, &'j [u8])>,
+) -> Vec<(&'j FilePathOrStdin, &'j [u8])> {
+    if including.len() < 2 {
+        return including;
+    }
+    let canonical_paths: Vec<Option<PathBuf>> = including
+        .iter()
+        .map(|(journal, _)| journal.as_ref().canonicalize().ok())
+        .collect();
+    let mut included = Vec::new();
+    for ((_, content), canonical) in including.iter().zip(&canonical_paths) {
+        let Some(canonical) = canonical else {
+            continue;
+        };
+        let mut paths = IncludedPaths {
+            dir: parent_dir(canonical),
+            paths: Vec::new(),
+        };
+        declare_included_decimal_marks(content, &mut paths, &mut DecimalMarks::default());
+        // a journal can match its own include directives
+        included.extend(paths.paths.into_iter().filter(|path| path != canonical));
+    }
+    let roots: Vec<_> = including
+        .iter()
+        .zip(&canonical_paths)
+        .filter(|(_, canonical)| canonical.as_ref().map_or(true, |c| !included.contains(c)))
+        .map(|(journal, _)| *journal)
+        .collect();
+    if roots.is_empty() {
+        including
+    } else {
+        roots
+    }
+}
+
+/// Canonical paths of the files included by the `include` directives of a
+/// journal, without reading them
+struct IncludedPaths {
+    /// Directory of the journal
+    dir: PathBuf,
+    paths: Vec<PathBuf>,
+}
+
+impl IncludedFiles for IncludedPaths {
+    fn include(&mut self, files: &[u8], _decimal_marks: &mut DecimalMarks<'_>) {
+        self.paths.extend(
+            matched_files(&self.dir, files)
+                .into_iter()
+                .filter_map(|path| path.canonicalize().ok()),
+        );
+    }
+}
+
+/// Files included by a journal, read when its `include` directives are
+/// parsed
 pub(super) struct Includes<'j> {
-    /// Formatted journal
+    /// Included journal
     journal: &'j FilePathOrStdin,
+    /// Decimal marks of the files read
+    journals: &'j mut Journals,
     /// Directory of the file being parsed, to which the paths of its `include`
     /// directives are relative, known when the first one is read
     dir: Option<PathBuf>,
-    /// Canonical paths of the formatted journal and the files being read,
-    /// each one included by the previous one, to skip the files that would
-    /// include themselves and to know when a file includes one that includes
-    /// it, which is a cycle
+    /// Canonical paths of the journal and the files being read, each one
+    /// included by the previous one, to skip the files that would include
+    /// themselves and to know when a file includes one that includes it,
+    /// which is a cycle
     including: Vec<PathBuf>,
+    /// Decimal marks inherited by the files being read
+    inherited: Vec<DecimalMarks<'static>>,
     /// If a cycle was found, after which included files are not read, as
     /// hledger fails with it, instead of reading the files that the files of
     /// the cycle include in all their orders
@@ -27,17 +149,19 @@ pub(super) struct Includes<'j> {
 
 impl<'j> Includes<'j> {
     #[inline]
-    pub(super) fn new(journal: &'j FilePathOrStdin) -> Self {
+    pub(super) fn new(journal: &'j FilePathOrStdin, journals: &'j mut Journals) -> Self {
         Self {
             journal,
+            journals,
             dir: None,
             including: Vec::new(),
+            inherited: Vec::new(),
             cycle: false,
         }
     }
 
-    /// Directory of the formatted journal, which is the current directory
-    /// for STDIN, adding the journal to the including files
+    /// Directory of the journal, which is the current directory for STDIN,
+    /// adding the journal to the including files
     #[cold]
     fn journal_dir(&mut self) -> PathBuf {
         match self.journal {
@@ -55,7 +179,7 @@ impl<'j> Includes<'j> {
 }
 
 impl IncludedFiles for Includes<'_> {
-    fn declare_decimal_marks(&mut self, files: &[u8], decimal_marks: &mut DecimalMarks<'_>) {
+    fn include(&mut self, files: &[u8], decimal_marks: &mut DecimalMarks<'_>) {
         let dir = match &self.dir {
             Some(dir) => dir.clone(),
             None => {
@@ -80,16 +204,38 @@ impl IncludedFiles for Includes<'_> {
                 }
                 continue;
             }
+            if let Some(declared) = self.journals.declared.get(&canonical) {
+                decimal_marks.declare_included(declared);
+                continue;
+            }
             let Ok(content) = std::fs::read(&path) else {
                 continue;
             };
             // hledger ignores the byte order mark of UTF-8
             let content = content.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&content);
+
+            // the file inherits the decimal marks declared before, which are
+            // the ones declared in the file being read and the ones that it
+            // inherits
+            let inherited = match self.inherited.last() {
+                Some(inherited) => inherited.overlaid(decimal_marks),
+                None => decimal_marks.to_static(),
+            };
+            if !self.journals.inherited.contains_key(&canonical) {
+                self.journals
+                    .inherited
+                    .insert(canonical.clone(), inherited.to_static());
+            }
+            let mut declared = DecimalMarks::default();
             self.dir = Some(parent_dir(&canonical));
             self.including.push(canonical);
-            declare_included_decimal_marks(content, self, decimal_marks);
-            self.including.pop();
+            self.inherited.push(inherited);
+            declare_included_decimal_marks(content, self, &mut declared);
+            self.inherited.pop();
+            let canonical = self.including.pop().unwrap_or_default();
             self.dir = Some(dir.clone());
+            decimal_marks.declare_included(&declared);
+            self.journals.declared.insert(canonical, declared);
         }
     }
 }
@@ -700,6 +846,16 @@ mod tests {
                 .collect();
             assert_eq!(matched, *expected, "pattern {pattern:?} in {dir:?}");
         }
+    }
+
+    #[test]
+    fn finds_include_directives() {
+        assert!(has_include_directive(b"include a.journal\n"));
+        assert!(has_include_directive(b"; x\ninclude\ta.journal"));
+        assert!(!has_include_directive(b"; include a.journal\n"));
+        assert!(!has_include_directive(b"  include a.journal\n"));
+        assert!(!has_include_directive(b"includes a.journal\n"));
+        assert!(!has_include_directive(b"include"));
     }
 
     #[test]

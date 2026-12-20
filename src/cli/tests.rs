@@ -285,6 +285,94 @@ fn files_that_include_each_other() {
     );
 }
 
+/// The journals included by others among the formatted ones inherit the
+/// decimal marks declared before the `include` directives, like for hledger,
+/// also through other included files, but not when formatted alone
+#[test]
+fn decimal_marks_inherited_from_including_journals() {
+    let dir = tempdir();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    std::fs::write(
+        dir.path().join("main.journal"),
+        "commodity 1,000. JPY\ninclude 2025.journal\ninclude sub/index.journal\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("sub").join("index.journal"),
+        "include 2026.journal\n",
+    )
+    .unwrap();
+    for journal in ["2025.journal", "sub/2026.journal"] {
+        std::fs::write(
+            dir.path().join(journal),
+            TRANSACTION_WITH_DECIMAL_MARKS.trim_start(),
+        )
+        .unwrap();
+    }
+
+    let output = init_cmd(&dir)
+        .arg("--no-diff")
+        .arg("2025.journal")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "2025-01-01 cash
+    a  100.50 EUR
+    b    9,999 JPY
+"
+    );
+
+    init_cmd(&dir).arg("--fix").output().unwrap();
+    for journal in ["2025.journal", "sub/2026.journal"] {
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(journal)).unwrap(),
+            "2025-01-01 cash
+    a    100.50 EUR
+    b  9,999 JPY
+",
+            "{journal}"
+        );
+    }
+}
+
+/// The journals that include others and are included by others pass the
+/// decimal marks that they inherit, whatever the order of the journals
+#[test]
+fn decimal_marks_inherited_through_including_journals() {
+    let dir = tempdir();
+    std::fs::write(
+        dir.path().join("main.journal"),
+        "decimal-mark ,\ninclude accounts.journal\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("accounts.journal"),
+        "include transactions.journal\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("transactions.journal"),
+        "2025-01-01 cash\n    a  100,50 EUR\n    b  9.999 JPY\n",
+    )
+    .unwrap();
+
+    init_cmd(&dir)
+        .arg("--fix")
+        .arg("accounts.journal")
+        .arg("main.journal")
+        .arg("transactions.journal")
+        .output()
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("transactions.journal")).unwrap(),
+        "2025-01-01 cash
+    a    100,50 EUR
+    b  9.999 JPY
+"
+    );
+}
+
 /// The paths of the `include` directives of STDIN are relative to the
 /// current directory
 #[test]

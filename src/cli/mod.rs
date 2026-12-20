@@ -59,6 +59,8 @@ pub fn run(cmd: clap::Command) -> i32 {
 
     let mut something_printed = false;
     let n_files = files.len();
+    // decimal marks inherited from the journals that include them
+    let mut journals = include::Journals::read(&files);
 
     for (file, content) in files {
         // 1. Parse content
@@ -84,10 +86,16 @@ pub fn run(cmd: clap::Command) -> i32 {
 
         let opts =
             crate::formatter::FormatJournalOptions::new().with_estimated_length(content.len());
-        // the files included by the journal declare decimal marks too
-        let mut includes = include::Includes::new(&file);
-        let result =
-            crate::formatter::format_bytes_if_changed(&content, &opts, Some(&mut includes));
+        // the journals that include it and the files that it includes
+        // declare decimal marks too
+        let inherited = journals.inherited(&file);
+        let mut includes = include::Includes::new(&file, &mut journals);
+        let result = crate::formatter::format_bytes_if_changed(
+            &content,
+            &opts,
+            Some(&mut includes),
+            inherited,
+        );
         let formatted = match result {
             Ok(formatted) => formatted,
             Err(e) => {

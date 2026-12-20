@@ -1,6 +1,6 @@
 use crate::{
     formatter::{format_bytes, format_bytes_if_changed, format_content, FormatJournalOptions},
-    parser::parse_content,
+    parser::{parse_content, DecimalMarks},
 };
 use similar::{ChangeTag, TextDiff};
 
@@ -1276,7 +1276,8 @@ fn formatting_fuzz_corpus_is_idempotent_and_only_changes_whitespace() {
 fn assert_format_if_changed(content: &[u8]) {
     let opts = FormatJournalOptions::default().with_estimated_length(content.len());
     let formatted = format_bytes(content, &opts).unwrap();
-    let if_changed = format_bytes_if_changed(content, &opts, None).unwrap();
+    let if_changed =
+        format_bytes_if_changed(content, &opts, None, DecimalMarks::default()).unwrap();
     if formatted == content {
         assert!(
             if_changed.is_none(),
@@ -1317,11 +1318,14 @@ fn format_if_changed_compares_in_chunks() {
     let transactions = 200;
     let formatted = formatted_transaction.repeat(transactions);
     assert!(formatted.len() > 4 * super::COMPARED_CHUNK_LENGTH);
-    assert!(
-        format_bytes_if_changed(formatted.as_bytes(), &FormatJournalOptions::default(), None)
-            .unwrap()
-            .is_none()
-    );
+    assert!(format_bytes_if_changed(
+        formatted.as_bytes(),
+        &FormatJournalOptions::default(),
+        None,
+        DecimalMarks::default(),
+    )
+    .unwrap()
+    .is_none());
 
     // changed at the start, in the middle and at the end
     let unformatted_transaction =
