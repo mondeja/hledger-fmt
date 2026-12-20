@@ -1,4 +1,4 @@
-use clap::{value_parser, Arg, ArgAction, Command};
+use clap::{builder::PossibleValuesParser, value_parser, Arg, ArgAction, Command};
 
 #[doc(hidden)]
 /// Build the hledger-fmt CLI with clap.
@@ -59,6 +59,32 @@ pub fn build() -> Command {
                 .action(ArgAction::Set)
                 .value_parser(value_parser!(String))
                 .value_name("PATH"),
+        )
+        .arg(
+            Arg::new("entry-spacing")
+                .long("entry-spacing")
+                .help(
+                    "Minimum number of spaces between entry columns, 2 at least, as \
+                     hledger needs 2 between account names and amounts. Takes precedence \
+                     over the environment variable HLEDGER_FMT_ENTRY_SPACING.",
+                )
+                .action(ArgAction::Set)
+                .value_parser(value_parser!(u16).range(2..))
+                .value_name("SPACES"),
+        )
+        .arg(
+            Arg::new("end-of-line")
+                .long("end-of-line")
+                .visible_alias("eol")
+                .help(
+                    "Line endings of the formatted journals: like their first line \
+                     ('auto'), 'lf' or 'crlf'. Takes precedence over the environment \
+                     variable HLEDGER_FMT_END_OF_LINE.",
+                )
+                .action(ArgAction::Set)
+                .value_parser(PossibleValuesParser::new(["auto", "lf", "crlf"]))
+                .ignore_case(true)
+                .value_name("EOL"),
         );
 
     #[cfg(feature = "diff")]
@@ -127,7 +153,8 @@ pub fn build() -> Command {
                  formatted, but the code is still 2, unless '--exit-zero-on-changes' is\n      \
                  passed.\n  \
              4   '--fix' can't write some formatted journals.\n  \
-             64  The arguments are wrong, like an unknown option, or '-' with files.\n  \
+             64  The arguments are wrong, like an unknown option or '-' with files, or the\n      \
+                 values of the environment variables.\n  \
              66  The paths passed don't exist or can't be read, or no journals are found.\n\
              \n\
              The codes 1, 2 and 4 are added when several of these issues happen, like 3\n\

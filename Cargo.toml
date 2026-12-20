@@ -62,7 +62,7 @@ opt-level = "z" # optimize for size
 members = [".", "tests", "crates/bench_helpers"]
 
 [workspace.dependencies]
-clap = { version = "4", default-features = false, features = ["std", "help"] }
+clap = { version = "4", default-features = false, features = ["std", "help", "error-context"] }
 tracing = { version = "0.1", features = ["std"] }
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 tracing-appender = "0.2"

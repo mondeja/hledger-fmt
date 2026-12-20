@@ -725,6 +725,108 @@ fn end_of_line_from_environment_variable() {
     }
 }
 
+/// `--entry-spacing` sets the minimum number of spaces between entry columns,
+/// 2 at least, taking precedence over `HLEDGER_FMT_ENTRY_SPACING`
+#[test]
+fn entry_spacing_option() {
+    let output = init_cmd(&tempdir())
+        .args(["--no-diff", "--entry-spacing", "4", "-"])
+        .env("HLEDGER_FMT_ENTRY_SPACING", "3")
+        .write_stdin("2015-10-16 food\n  expenses:food  $10  ; comment\n")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "2015-10-16 food\n  expenses:food    $10    ; comment\n"
+    );
+
+    for spaces in ["1", "0", "two"] {
+        let output = init_cmd(&tempdir())
+            .args(["--entry-spacing", spaces, "-"])
+            .write_stdin("")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(64), "{spaces}");
+    }
+}
+
+/// Invalid values of the environment variables exit with code 64, unless
+/// the options replace them
+#[cfg(feature = "env")]
+#[test]
+fn invalid_environment_variables() {
+    for (name, value, args, code) in [
+        ("HLEDGER_FMT_ENTRY_SPACING", "1", &[][..], 64),
+        ("HLEDGER_FMT_ENTRY_SPACING", "two", &[], 64),
+        (
+            "HLEDGER_FMT_ENTRY_SPACING",
+            "1",
+            &["--entry-spacing", "2"],
+            0,
+        ),
+        ("HLEDGER_FMT_ENTRY_SPACING", "", &[], 0),
+        ("HLEDGER_FMT_END_OF_LINE", "cr", &[], 64),
+        ("HLEDGER_FMT_END_OF_LINE", "cr", &["--eol", "lf"], 0),
+    ] {
+        let output = init_cmd(&tempdir())
+            .args(["--no-diff", "-"])
+            .args(args)
+            .env(name, value)
+            .write_stdin("2015-10-16 food\n  expenses:food  $10\n")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{name}={value} {args:?}");
+        if code == 64 {
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                format!(
+                    "Invalid value '{value}' of the environment variable {name}: {}\n",
+                    if name == "HLEDGER_FMT_END_OF_LINE" {
+                        "expected 'auto', 'lf' or 'crlf'."
+                    } else {
+                        "expected a number of spaces, 2 at least."
+                    }
+                ),
+            );
+        }
+    }
+}
+
+/// `--end-of-line`, or `--eol`, sets the line endings of the formatted
+/// journals, in any case, taking precedence over `HLEDGER_FMT_END_OF_LINE`
+#[test]
+fn end_of_line_option() {
+    let dir = tempdir();
+    let file = dir.path().join("test.journal");
+    let lf = "2015-10-16 food\n  expenses:food     $10\n";
+    let crlf = "2015-10-16 food\r\n  expenses:food     $10\r\n";
+    let formatted_lf = "2015-10-16 food\n  expenses:food  $10\n";
+    let formatted_crlf = "2015-10-16 food\r\n  expenses:food  $10\r\n";
+    for (args, content, environment, expected) in [
+        (&["--end-of-line", "crlf"][..], lf, "lf", formatted_crlf),
+        (&["--eol", "lf"], crlf, "crlf", formatted_lf),
+        (&["--eol", "auto"], crlf, "lf", formatted_crlf),
+        (&["--eol", "CRLF"], lf, "lf", formatted_crlf),
+    ] {
+        std::fs::write(&file, content).unwrap();
+        let output = init_cmd(&dir)
+            .arg("--fix")
+            .args(args)
+            .env("HLEDGER_FMT_END_OF_LINE", environment)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            expected,
+            "{args:?}"
+        );
+    }
+
+    let output = init_cmd(&dir).args(["--eol", "cr"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(64));
+}
+
 /// `--no-diff` + `--exit-zero-on-changes`.
 #[test]
 fn no_diff_and_exit_zero_on_changes() {

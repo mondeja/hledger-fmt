@@ -1713,3 +1713,25 @@ fn corpus_custom_directives() {
     let formatted = format_bytes(content.as_bytes(), &FormatJournalOptions::default());
     assert!(formatted.is_ok(), "Failed to parse stock-trading.journal");
 }
+
+#[test]
+fn entry_spacing_is_2_at_least() {
+    // hledger needs two spaces between account names and amounts
+    let content = "2015-10-16 food\n  expenses:food      $10 @ 2 EUR ; comment\n  assets\n";
+    let format = |entry_spacing| {
+        let options = FormatJournalOptions::default().with_entry_spacing(entry_spacing);
+        String::from_utf8(format_bytes(content.as_bytes(), &options).unwrap()).unwrap()
+    };
+    let formatted = format(2);
+    assert_eq!(
+        formatted,
+        "2015-10-16 food\n  expenses:food  $10  @  2 EUR  ; comment\n  assets\n"
+    );
+    for entry_spacing in [0, 1] {
+        assert_eq!(format(entry_spacing), formatted, "{entry_spacing}");
+    }
+    assert_eq!(
+        format(3),
+        "2015-10-16 food\n  expenses:food   $10   @   2 EUR   ; comment\n  assets\n"
+    );
+}

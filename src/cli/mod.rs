@@ -27,6 +27,21 @@ pub fn run(cmd: clap::Command) -> i32 {
         }
     };
 
+    // the environment variables that the options don't replace
+    #[cfg(feature = "env")]
+    for (name, option) in crate::config::CONFIGURATION_VARIABLES {
+        if args.contains_id(option) {
+            continue;
+        }
+        if let Some(message) = std::env::var(name)
+            .ok()
+            .and_then(|value| crate::config::invalid_configuration(name, &value))
+        {
+            eprintln!("{message}");
+            return exit_code::USAGE;
+        }
+    }
+
     // initialize tracing if the feature is enabled and the flag is passed
     #[cfg(feature = "tracing")]
     {
@@ -52,7 +67,8 @@ mod exit_code {
     pub(super) const NOT_FORMATTED: i32 = 2;
     /// Some journals can't be written with `--fix`
     pub(super) const NOT_WRITTEN: i32 = 4;
-    /// The arguments are wrong, like `EX_USAGE`
+    /// The arguments or the values of the environment variables are wrong,
+    /// like `EX_USAGE`
     pub(super) const USAGE: i32 = 64;
     /// The paths passed can't be read, or no journals are found, like
     /// `EX_NOINPUT`
@@ -67,6 +83,12 @@ struct Options {
     output: Output,
     /// Exit with code 0 even if journals are formatted
     exit_zero_on_changes: bool,
+    /// Spaces passed with `--entry-spacing`, which take precedence over the
+    /// ones of the formatting options
+    entry_spacing: Option<usize>,
+    /// Line endings passed with `--end-of-line`, which take precedence over
+    /// the ones of the formatting options
+    end_of_line: Option<crate::EndOfLine>,
 }
 
 /// Where the formatted journals go
@@ -100,6 +122,12 @@ impl Options {
                 print
             },
             exit_zero_on_changes: args.get_flag("exit-zero-on-changes"),
+            entry_spacing: args
+                .get_one::<u16>("entry-spacing")
+                .map(|spaces| usize::from(*spaces)),
+            end_of_line: args
+                .get_one::<String>("end-of-line")
+                .and_then(|end_of_line| end_of_line.parse().ok()),
         }
     }
 }
@@ -117,8 +145,14 @@ fn format_journals(journals: &[Journal], options: &Options) -> i32 {
         let _span =
             tracing::span!(tracing::Level::TRACE, "format_journal", journal = %journal).entered();
 
-        let opts =
+        let mut opts =
             crate::formatter::FormatJournalOptions::new().with_estimated_length(content.len());
+        if let Some(entry_spacing) = options.entry_spacing {
+            opts = opts.with_entry_spacing(entry_spacing);
+        }
+        if let Some(end_of_line) = options.end_of_line {
+            opts = opts.with_end_of_line(end_of_line);
+        }
         // the journals that include it and the files that it includes
         // declare decimal marks too
         let inherited = included.inherited(journal);

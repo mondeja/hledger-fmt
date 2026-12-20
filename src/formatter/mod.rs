@@ -58,12 +58,16 @@ impl core::str::FromStr for EndOfLine {
     }
 }
 
+/// Minimum number of spaces between entry columns, as hledger needs two
+/// spaces between the account names and the amounts of the entries
+const MIN_ENTRY_SPACING: usize = 2;
+
 impl Default for FormatJournalOptions {
     #[inline]
     fn default() -> Self {
         Self {
             estimated_length: 1024,
-            entry_spacing: env_config!("HLEDGER_FMT_ENTRY_SPACING", 2),
+            entry_spacing: env_config!("HLEDGER_FMT_ENTRY_SPACING", 2).max(MIN_ENTRY_SPACING),
             end_of_line: env_config!("HLEDGER_FMT_END_OF_LINE", EndOfLine::default()),
         }
     }
@@ -81,9 +85,11 @@ impl FormatJournalOptions {
         self
     }
 
+    /// Set the minimum number of spaces between entry columns, which is 2 at
+    /// least, as hledger needs two spaces between account names and amounts
     #[inline]
     pub fn with_entry_spacing(mut self, entry_spacing: usize) -> Self {
-        self.entry_spacing = entry_spacing;
+        self.entry_spacing = entry_spacing.max(MIN_ENTRY_SPACING);
         self
     }
 

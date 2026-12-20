@@ -131,9 +131,9 @@ output is discarded.
 3. `push_spaces` writes padding with `Vec::resize`.
 4. `push_newline` ends the lines with LF or CRLF, depending on the
    `EndOfLine` of the options, set by the `HLEDGER_FMT_END_OF_LINE`
-   environment variable: by default (`Auto`), like the first line of the
-   journal (`ends_lines_with_crlf`). The content of multiline comments is kept
-   as it is, with its line endings.
+   environment variable or the `--end-of-line` option of the CLI: by default
+   (`Auto`), like the first line of the journal (`ends_lines_with_crlf`). The
+   content of multiline comments is kept as it is, with its line endings.
 
 The CLI uses `format_bytes_if_changed` instead, which returns nothing when the
 formatted content is the same as the content. While they are the same, the

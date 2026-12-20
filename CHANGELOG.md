@@ -4,15 +4,13 @@
 
 ### New features
 
-- Add the `HLEDGER_FMT_END_OF_LINE` environment variable to end the lines with
-  `lf` or `crlf`, instead of like the first line of each journal (`auto`).
+- Add the `HLEDGER_FMT_END_OF_LINE` environment variable and the `--end-of-line`
+  option, or `--eol`, to end the lines with `lf` or `crlf`, instead of like the
+  first line of each journal (`auto`).
 - Add the `--stdin-filename` option to pass the path of the journal of STDIN.
 - Exit with a code for each issue, documented in the help.
-
-### Changes
-
-- Remove the `HLEDGER_FMT_GITIGNORE` environment variable. Pass `--no-gitignore`
-  instead.
+- Add the `--entry-spacing` option to set the minimum number of spaces between
+  entry columns.
 
 ### Bug fixes
 
@@ -25,15 +23,21 @@
   which hledger reads as digit group marks, instead of adding spaces inside them.
 - Read the directive of the first line of journals that start with a byte
   order mark, which hledger ignores, keeping the mark.
-- Keep the CRLF line endings of journals, like the ones written on Windows,
-  instead of changing them to LF. The lines end like the first one by default.
 - Enable the features that the `env`, `manpages` and `tracing` features need,
   so they build without the default features.
+- Don't allow fewer than 2 spaces between entry columns, as hledger needs them
+  between account names and amounts.
+- Make the build fail, or exit with code 64 at runtime, when the configuration
+  environment variables have invalid values, instead of ignoring them.
+- Remove the `HLEDGER_FMT_GITIGNORE` environment variable. Pass `--no-gitignore`
+  instead.
 
 ### Enhancements
 
 - Don't depend on `similar` to print diffs, which was half the size of the
   binaries. Diffs are printed 6 times as fast using less than half the memory.
+- Keep the CRLF line endings of journals, like the ones written on Windows,
+  instead of changing them to LF. The lines end like the first one by default.
 
 ## 2026-12-20 - [0.4.0]
 

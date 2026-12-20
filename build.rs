@@ -13,7 +13,24 @@ fn build_manpages(outdir: &std::path::Path) -> Result<(), std::io::Error> {
     Ok(())
 }
 
+include!("src/config.rs");
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // the configuration environment variables are read at compile time, so
+    // their invalid values make the build fail
+    for (name, _) in CONFIGURATION_VARIABLES {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    for (name, _) in CONFIGURATION_VARIABLES {
+        if let Some(message) = std::env::var(name)
+            .ok()
+            .and_then(|value| invalid_configuration(name, &value))
+        {
+            eprintln!("error: {message}");
+            std::process::exit(1);
+        }
+    }
+
     #[cfg(feature = "manpages")]
     {
         println!("cargo:rerun-if-changed=src/cli/builder.rs");

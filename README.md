@@ -171,6 +171,15 @@ Options:
       --stdin-filename <PATH>
           Path of the journal read from STDIN, which is read without passing '-'. The paths of its 'include' directives are relative to its directory, instead of to the current directory, and errors and diffs show it.
 
+      --entry-spacing <SPACES>
+          Minimum number of spaces between entry columns, 2 at least, as hledger needs 2 between account names and amounts. Takes precedence over the environment variable HLEDGER_FMT_ENTRY_SPACING.
+
+      --end-of-line <EOL>
+          Line endings of the formatted journals: like their first line ('auto'), 'lf' or 'crlf'. Takes precedence over the environment variable HLEDGER_FMT_END_OF_LINE.
+
+          [alias: --eol]
+          [possible values: auto, lf, crlf]
+
       --no-diff
           Don't print diff between original and formatted files, but formatted content instead.
 
@@ -191,7 +200,8 @@ Exit codes:
       formatted, but the code is still 2, unless '--exit-zero-on-changes' is
       passed.
   4   '--fix' can't write some formatted journals.
-  64  The arguments are wrong, like an unknown option, or '-' with files.
+  64  The arguments are wrong, like an unknown option or '-' with files, or the
+      values of the environment variables.
   66  The paths passed don't exist or can't be read, or no journals are found.
 
 The codes 1, 2 and 4 are added when several of these issues happen, like 3
@@ -257,7 +267,8 @@ fn main() {
 <!-- markdownlint-enable line-length -->
 
 By default, environment variables are read at compile time only. Enabling the `env`
-feature adds support for reading them at runtime.
+feature adds support for reading them at runtime. Invalid values make the build
+fail, or exit with code 64 when they are read at runtime.
 
 ### Following `.gitignore` files
 
