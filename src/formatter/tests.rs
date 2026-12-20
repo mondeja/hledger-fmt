@@ -1,9 +1,8 @@
 use crate::{
     formatter::{
-        ends_lines_with_crlf, format_bytes, format_bytes_if_changed, format_content, EndOfLine,
-        FormatJournalOptions,
+        ends_lines_with_crlf, format_bytes, format_content, EndOfLine, FormatJournalOptions,
     },
-    parser::{parse_content, DecimalMarks},
+    parser::parse_content,
 };
 
 /// Add a newline to the end of the string if it doesn't have one.
@@ -1350,14 +1349,6 @@ fn crlf_line_endings_are_kept() {
     assert_raw_format(content, expected);
     // formatted, so formatting it doesn't change it
     assert_raw_format(expected, expected);
-    assert!(format_bytes_if_changed(
-        expected.as_bytes(),
-        &FormatJournalOptions::default(),
-        None,
-        DecimalMarks::default(),
-    )
-    .unwrap()
-    .is_none());
 }
 
 #[test]
@@ -1436,77 +1427,98 @@ fn formatting_fuzz_corpus_is_idempotent_and_only_changes_whitespace() {
     }
 }
 
-/// Check that formatting a content only if it changes gives none when the
-/// formatted content is the same, or the same formatted content otherwise
-fn assert_format_if_changed(content: &[u8]) {
-    let opts = FormatJournalOptions::default().with_estimated_length(content.len());
-    let formatted = format_bytes(content, &opts).unwrap();
-    let if_changed =
-        format_bytes_if_changed(content, &opts, None, DecimalMarks::default()).unwrap();
-    if formatted == content {
-        assert!(
-            if_changed.is_none(),
-            "{:?}",
-            String::from_utf8_lossy(content)
-        );
-    } else {
-        assert!(
-            if_changed.as_deref() == Some(&formatted[..]),
-            "{:?}",
-            String::from_utf8_lossy(content)
-        );
-    }
-}
+/// Formatting only if the content changes, which only the CLI does
+#[cfg(feature = "cli")]
+mod if_changed {
+    use super::*;
+    use crate::{formatter::format_bytes_if_changed, parser::DecimalMarks};
 
-#[test]
-fn format_if_changed_like_format() {
-    let mut paths: Vec<_> = std::fs::read_dir("fuzz/corpus")
+    /// Check that formatting a content only if it changes gives none when the
+    /// formatted content is the same, or the same formatted content otherwise
+    fn assert_format_if_changed(content: &[u8]) {
+        let opts = FormatJournalOptions::default().with_estimated_length(content.len());
+        let formatted = format_bytes(content, &opts).unwrap();
+        let if_changed =
+            format_bytes_if_changed(content, &opts, None, DecimalMarks::default()).unwrap();
+        if formatted == content {
+            assert!(
+                if_changed.is_none(),
+                "{:?}",
+                String::from_utf8_lossy(content)
+            );
+        } else {
+            assert!(
+                if_changed.as_deref() == Some(&formatted[..]),
+                "{:?}",
+                String::from_utf8_lossy(content)
+            );
+        }
+    }
+
+    #[test]
+    fn format_if_changed_like_format() {
+        let mut paths: Vec<_> = std::fs::read_dir("fuzz/corpus")
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .collect();
+        paths.sort();
+        for path in paths {
+            let content = read_corpus_file(&path.file_name().unwrap().to_string_lossy());
+            assert_format_if_changed(content.as_bytes());
+            let formatted =
+                format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
+            assert_format_if_changed(&formatted);
+        }
+    }
+
+    #[test]
+    fn format_if_changed_compares_in_chunks() {
+        // contents of several compared chunks, with long lines to parse few
+        let description = "food ".repeat(200).trim_end().to_string();
+        let formatted_transaction =
+            format!("2015-10-16 {description}\n  expenses:food  $10\n  assets\n\n");
+        let transactions = 200;
+        let formatted = formatted_transaction.repeat(transactions);
+        assert!(formatted.len() > 4 * crate::formatter::COMPARED_CHUNK_LENGTH);
+        assert!(format_bytes_if_changed(
+            formatted.as_bytes(),
+            &FormatJournalOptions::default(),
+            None,
+            DecimalMarks::default(),
+        )
         .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.is_file())
-        .collect();
-    paths.sort();
-    for path in paths {
-        let content = read_corpus_file(&path.file_name().unwrap().to_string_lossy());
-        assert_format_if_changed(content.as_bytes());
-        let formatted = format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
-        assert_format_if_changed(&formatted);
-    }
-}
+        .is_none());
 
-#[test]
-fn format_if_changed_compares_in_chunks() {
-    // contents of several compared chunks, with long lines to parse few
-    let description = "food ".repeat(200).trim_end().to_string();
-    let formatted_transaction =
-        format!("2015-10-16 {description}\n  expenses:food  $10\n  assets\n\n");
-    let transactions = 200;
-    let formatted = formatted_transaction.repeat(transactions);
-    assert!(formatted.len() > 4 * super::COMPARED_CHUNK_LENGTH);
-    assert!(format_bytes_if_changed(
-        formatted.as_bytes(),
-        &FormatJournalOptions::default(),
-        None,
-        DecimalMarks::default(),
-    )
-    .unwrap()
-    .is_none());
+        // changed at the start, in the middle and at the end
+        let unformatted_transaction =
+            format!("2015-10-16 {description}\n  expenses:food     $10\n  assets\n\n");
+        for position in [0, transactions / 2, transactions - 1] {
+            let content = format!(
+                "{}{}{}",
+                formatted_transaction.repeat(position),
+                unformatted_transaction,
+                formatted_transaction.repeat(transactions - position - 1)
+            );
+            assert_format_if_changed(content.as_bytes());
+        }
 
-    // changed at the start, in the middle and at the end
-    let unformatted_transaction =
-        format!("2015-10-16 {description}\n  expenses:food     $10\n  assets\n\n");
-    for position in [0, transactions / 2, transactions - 1] {
-        let content = format!(
-            "{}{}{}",
-            formatted_transaction.repeat(position),
-            unformatted_transaction,
-            formatted_transaction.repeat(transactions - position - 1)
-        );
-        assert_format_if_changed(content.as_bytes());
+        // the formatted content is longer, as it ends with a newline
+        assert_format_if_changed(formatted.trim_end().as_bytes());
     }
 
-    // the formatted content is longer, as it ends with a newline
-    assert_format_if_changed(formatted.trim_end().as_bytes());
+    #[test]
+    fn formatted_crlf_journals_are_unchanged() {
+        assert!(format_bytes_if_changed(
+            b"2026-01-01 x\r\n    a  $10\r\n    b\r\n",
+            &FormatJournalOptions::default(),
+            None,
+            DecimalMarks::default(),
+        )
+        .unwrap()
+        .is_none());
+        assert_format_if_changed(b"2026-01-01   x\r\n    a     $10\r\n    b\r\n");
+    }
 }
 
 // Real-world corpus file tests
