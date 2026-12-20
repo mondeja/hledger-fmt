@@ -15,6 +15,49 @@ use crate::parser::{JournalCstNode, JournalFile};
 pub struct FormatJournalOptions {
     estimated_length: usize,
     entry_spacing: usize,
+    end_of_line: EndOfLine,
+}
+
+/// How the lines of formatted journals end
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EndOfLine {
+    /// Like the first line of the journal, with LF or CRLF
+    #[default]
+    Auto,
+    /// With LF (`\n`), like in Unix
+    Lf,
+    /// With CRLF (`\r\n`), like in Windows
+    Crlf,
+}
+
+impl EndOfLine {
+    /// If the lines of a journal end with CRLF
+    #[inline]
+    fn crlf(self, content: &[u8]) -> bool {
+        match self {
+            EndOfLine::Auto => ends_lines_with_crlf(content),
+            EndOfLine::Lf => false,
+            EndOfLine::Crlf => true,
+        }
+    }
+}
+
+/// Parse `auto`, `lf` or `crlf`, in any case
+impl core::str::FromStr for EndOfLine {
+    type Err = ();
+
+    #[inline]
+    fn from_str(value: &str) -> Result<Self, ()> {
+        if value.eq_ignore_ascii_case("auto") {
+            Ok(EndOfLine::Auto)
+        } else if value.eq_ignore_ascii_case("lf") {
+            Ok(EndOfLine::Lf)
+        } else if value.eq_ignore_ascii_case("crlf") {
+            Ok(EndOfLine::Crlf)
+        } else {
+            Err(())
+        }
+    }
 }
 
 impl Default for FormatJournalOptions {
@@ -22,24 +65,8 @@ impl Default for FormatJournalOptions {
     fn default() -> Self {
         Self {
             estimated_length: 1024,
-            entry_spacing: {
-                let compile_time_value = option_env!("HLEDGER_FMT_ENTRY_SPACING")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(2);
-
-                #[cfg(feature = "env")]
-                {
-                    std::env::var("HLEDGER_FMT_ENTRY_SPACING")
-                        .ok()
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(compile_time_value)
-                }
-
-                #[cfg(not(feature = "env"))]
-                {
-                    compile_time_value
-                }
-            },
+            entry_spacing: env_config!("HLEDGER_FMT_ENTRY_SPACING", 2),
+            end_of_line: env_config!("HLEDGER_FMT_END_OF_LINE", EndOfLine::default()),
         }
     }
 }
@@ -67,21 +94,51 @@ impl FormatJournalOptions {
     pub fn entry_spacing(&self) -> usize {
         self.entry_spacing
     }
+
+    #[inline]
+    pub fn with_end_of_line(mut self, end_of_line: EndOfLine) -> Self {
+        self.end_of_line = end_of_line;
+        self
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn end_of_line(&self) -> EndOfLine {
+        self.end_of_line
+    }
 }
 
 #[cfg(test)]
-fn format_content(nodes: &JournalFile) -> Vec<u8> {
-    format_content_with_options(nodes, &FormatJournalOptions::default())
+fn format_content(nodes: &JournalFile, crlf: bool) -> Vec<u8> {
+    format_content_with_options(nodes, &FormatJournalOptions::default(), crlf)
 }
 
 #[cfg(test)]
 pub(crate) fn format_content_with_options(
     nodes: &JournalFile,
     opts: &FormatJournalOptions,
+    crlf: bool,
 ) -> Vec<u8> {
     let mut buffer = Vec::with_capacity(opts.estimated_length);
-    format_nodes(nodes, &mut buffer, opts.entry_spacing);
+    format_nodes(nodes, &mut buffer, opts.entry_spacing, crlf);
     buffer
+}
+
+/// If the lines of a journal end with CRLF, like in Windows, which is
+/// known by its first line, to end the formatted lines like them
+#[inline]
+pub(crate) fn ends_lines_with_crlf(content: &[u8]) -> bool {
+    memchr::memchr(b'\n', content)
+        .is_some_and(|newline| newline > 0 && content[newline - 1] == b'\r')
+}
+
+/// End a line with LF, or with CRLF
+#[inline(always)]
+fn push_newline(buffer: &mut Vec<u8>, crlf: bool) {
+    if crlf {
+        buffer.push(b'\r');
+    }
+    buffer.push(b'\n');
 }
 
 /// Format the content of a journal while parsing it, block by block,
@@ -95,6 +152,7 @@ pub(crate) fn format_bytes(
         entry_spacing: opts.entry_spacing,
         unchanged: None,
         estimated_length: opts.estimated_length,
+        crlf: opts.end_of_line.crlf(content),
         #[cfg(feature = "cli")]
         included_files: None,
     };
@@ -127,6 +185,7 @@ pub(crate) fn format_bytes_if_changed<'c>(
             compared: 0,
         }),
         estimated_length: opts.estimated_length,
+        crlf: opts.end_of_line.crlf(content),
         included_files,
     };
     crate::parser::parse_into_with(content, &mut sink, inherited)?;
@@ -158,6 +217,8 @@ struct FormatterSink<'c> {
     unchanged: Option<Unchanged<'c>>,
     /// Estimated length of the formatted content
     estimated_length: usize,
+    /// If the lines end with CRLF instead of LF
+    crlf: bool,
     /// Files included by `include` directives, to read the decimal marks
     /// that they declare
     #[cfg(feature = "cli")]
@@ -197,26 +258,32 @@ impl FormatterSink<'_> {
 
 impl<'a> JournalSink<'a> for FormatterSink<'_> {
     #[inline]
+    fn byte_order_mark(&mut self) {
+        self.buffer
+            .extend_from_slice(crate::parser::BYTE_ORDER_MARK);
+    }
+
+    #[inline]
     fn empty_line(&mut self) {
-        self.buffer.push(b'\n');
+        push_newline(&mut self.buffer, self.crlf);
         self.node_written();
     }
 
     #[inline]
     fn single_line_comment(&mut self, comment: IndentedComment<'a>) {
-        format_single_line_comment(&mut self.buffer, &comment);
+        format_single_line_comment(&mut self.buffer, &comment, self.crlf);
         self.node_written();
     }
 
     #[inline]
     fn multiline_comment(&mut self, content: ByteStr<'a>, ended: bool) {
-        format_multiline_comment(&mut self.buffer, &content, ended);
+        format_multiline_comment(&mut self.buffer, &content, ended, self.crlf);
         self.node_written();
     }
 
     #[inline]
     fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: u16) {
-        format_directives_group(&mut self.buffer, nodes, max_name_content_len);
+        format_directives_group(&mut self.buffer, nodes, max_name_content_len, self.crlf);
         self.node_written();
     }
 
@@ -237,6 +304,7 @@ impl<'a> JournalSink<'a> for FormatterSink<'_> {
             first_entry_indent,
             &widths,
             self.entry_spacing,
+            self.crlf,
         );
         self.node_written();
     }
@@ -251,7 +319,7 @@ impl<'a> JournalSink<'a> for FormatterSink<'_> {
 }
 
 #[cfg(test)]
-fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize) {
+fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize, crlf: bool) {
     #[cfg(any(test, feature = "tracing"))]
     {
         let span = tracing::span!(tracing::Level::TRACE, "format_nodes");
@@ -262,19 +330,22 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
     for node in nodes {
         match node {
             JournalCstNode::SingleLineComment(comment) => {
-                format_single_line_comment(buffer, comment);
+                format_single_line_comment(buffer, comment, crlf);
+            }
+            JournalCstNode::ByteOrderMark => {
+                buffer.extend_from_slice(crate::parser::BYTE_ORDER_MARK);
             }
             JournalCstNode::EmptyLine => {
-                buffer.push(b'\n');
+                push_newline(buffer, crlf);
             }
             JournalCstNode::MultilineComment { content, ended } => {
-                format_multiline_comment(buffer, content, *ended);
+                format_multiline_comment(buffer, content, *ended, crlf);
             }
             JournalCstNode::DirectivesGroup {
                 nodes,
                 max_name_content_len,
             } => {
-                format_directives_group(buffer, nodes, *max_name_content_len);
+                format_directives_group(buffer, nodes, *max_name_content_len, crlf);
             }
             JournalCstNode::Transaction {
                 title,
@@ -291,6 +362,7 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
                     *first_entry_indent,
                     widths,
                     entry_spacing,
+                    crlf,
                 );
             }
         }
@@ -306,23 +378,26 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
 }
 
 #[inline]
-fn format_single_line_comment(buffer: &mut Vec<u8>, comment: &IndentedComment) {
+fn format_single_line_comment(buffer: &mut Vec<u8>, comment: &IndentedComment, crlf: bool) {
     push_spaces(buffer, comment.indent as usize);
     buffer.push(comment.prefix as u8);
     buffer.extend_from_slice(&comment.content);
-    buffer.push(b'\n');
+    push_newline(buffer, crlf);
 }
 
 #[inline]
-fn format_multiline_comment(buffer: &mut Vec<u8>, content: &[u8], ended: bool) {
-    buffer.extend_from_slice(b"comment\n");
+fn format_multiline_comment(buffer: &mut Vec<u8>, content: &[u8], ended: bool, crlf: bool) {
+    buffer.extend_from_slice(b"comment");
+    push_newline(buffer, crlf);
+    // the content is kept as it is, with its line endings
     buffer.extend_from_slice(content);
     if !content.is_empty() && !content.ends_with(b"\n") {
         // not ended comment at the end of content without newline
-        buffer.push(b'\n');
+        push_newline(buffer, crlf);
     }
     if ended {
-        buffer.extend_from_slice(b"end comment\n");
+        buffer.extend_from_slice(b"end comment");
+        push_newline(buffer, crlf);
     }
 }
 
@@ -331,6 +406,7 @@ fn format_directives_group(
     buffer: &mut Vec<u8>,
     nodes: &[DirectiveNode],
     max_name_content_len: u16,
+    crlf: bool,
 ) {
     for node in nodes {
         match node {
@@ -355,12 +431,12 @@ fn format_directives_group(
                     buffer.push(comment.prefix as u8);
                     buffer.extend_from_slice(&comment.content);
                 }
-                buffer.push(b'\n');
+                push_newline(buffer, crlf);
             }
             DirectiveNode::Subdirective(content) => {
                 push_spaces(buffer, 2);
                 buffer.extend_from_slice(content);
-                buffer.push(b'\n');
+                push_newline(buffer, crlf);
             }
             DirectiveNode::SingleLineComment(IndentedComment {
                 content, prefix, ..
@@ -368,13 +444,14 @@ fn format_directives_group(
                 push_spaces(buffer, max_name_content_len as usize + 3);
                 buffer.push(*prefix as u8);
                 buffer.extend_from_slice(content);
-                buffer.push(b'\n');
+                push_newline(buffer, crlf);
             }
         }
     }
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn format_transaction(
     buffer: &mut Vec<u8>,
     title: &TransactionTitle,
@@ -383,6 +460,7 @@ fn format_transaction(
     first_entry_indent: u16,
     widths: &EntryWidths,
     entry_spacing: usize,
+    crlf: bool,
 ) {
     // the parts of the title separated by one space, like hledger does
     let title_start = buffer.len();
@@ -408,7 +486,7 @@ fn format_transaction(
         buffer.push(comment.prefix as u8);
         buffer.extend_from_slice(&comment.content);
     }
-    buffer.push(b'\n');
+    push_newline(buffer, crlf);
 
     for entry in entries {
         match entry {
@@ -447,7 +525,7 @@ fn format_transaction(
                     buffer.push(comment.prefix as u8);
                     buffer.extend_from_slice(&comment.content);
                 }
-                buffer.push(b'\n');
+                push_newline(buffer, crlf);
             }
             TransactionNode::SingleLineComment(IndentedComment {
                 content, prefix, ..
@@ -455,7 +533,7 @@ fn format_transaction(
                 push_spaces(buffer, first_entry_indent as usize);
                 buffer.push(*prefix as u8);
                 buffer.extend_from_slice(content);
-                buffer.push(b'\n');
+                push_newline(buffer, crlf);
             }
         }
     }

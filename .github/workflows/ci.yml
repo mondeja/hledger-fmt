@@ -202,6 +202,20 @@ jobs:
         run: cargo test --workspace --all-features
         env:
           RUST_BACKTRACE: full
+      - name: Run library unit tests without features
+        run: cargo test --lib --no-default-features
+        env:
+          RUST_BACKTRACE: full
+      - name: Check each feature alone
+        if: matrix.runs-on == 'ubuntu-latest'
+        run: |
+          features=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "hledger-fmt") | .features | keys[] | select(. != "default")')
+          for feature in $features; do
+            echo "::group::$feature"
+            cargo check --lib --bins --no-default-features --features "$feature"
+            echo "::endgroup::"
+          done
       - name: Run with tracing
         run: cargo run --features tracing -- --trace-file trace.log --exit-zero-on-changes
       - name: Upload trace log

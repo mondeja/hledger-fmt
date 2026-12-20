@@ -2,19 +2,29 @@
 
 ## Unreleased - [0.4.1]
 
+### New features
+
+- Add the `HLEDGER_FMT_END_OF_LINE` environment variable to end the lines with
+  `lf` or `crlf`, instead of like the first line of each journal (`auto`).
+
 ### Bug fixes
 
 - Align amounts by their decimal marks as hledger reads them, following the
-  `decimal-mark`, `commodity` and `D` directives, also the ones of the
-  journals that include them, and the `commodity` directives of included
-  files.
+  `decimal-mark`, `commodity` and `D` directives, also the ones of the journals
+  that include them, and the `commodity` directives of included files.
+- Keep together the amounts with spaces between their digits, like `1 000,25 EUR`,
+  which hledger reads as digit group marks, instead of adding spaces inside them.
+- Read the directive of the first line of journals that start with a byte
+  order mark, which hledger ignores, keeping the mark.
+- Keep the CRLF line endings of journals, like the ones written on Windows,
+  instead of changing them to LF. The lines end like the first one.
+- Enable the features that the `env`, `manpages` and `tracing` features need,
+  so they build without the default features.
 
 ### Enhancements
 
-- Print diffs without the `similar` library, which was half of the size of
-  the binaries, aligning the lines of the journals and their formatted
-  contents in one pass, as formatting only changes whitespace. Diffs are
-  printed about 6 times as fast using less than half the memory.
+- Don't depend on `similar` to print diffs, which was half the size of the
+  binaries. Diffs are printed 6 times as fast using less than half the memory.
 
 ## 2026-12-20 - [0.4.0]
 

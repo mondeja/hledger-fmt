@@ -1,4 +1,4 @@
-#![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
 // Performance-focused clippy lints to catch common performance issues
 #![warn(clippy::perf)]
 #![warn(clippy::missing_inline_in_public_items)]
@@ -15,6 +15,28 @@ pub(crate) use alloc::{borrow::Cow, format, string::String, vec::Vec};
 #[cfg(feature = "std")]
 pub(crate) use std::{borrow::Cow, format, string::String, vec::Vec};
 
+/// Value of a configuration environment variable, read at compile time and,
+/// with the `env` feature, at run time, which takes precedence, or a default
+/// value. Values that can't be parsed are ignored.
+macro_rules! env_config {
+    ($name:literal, $default:expr) => {{
+        let compile_time_value = option_env!($name)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or($default);
+
+        #[cfg(feature = "env")]
+        let value = ::std::env::var($name)
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(compile_time_value);
+
+        #[cfg(not(feature = "env"))]
+        let value = compile_time_value;
+
+        value
+    }};
+}
+
 mod byte_str;
 #[doc(hidden)]
 #[cfg(feature = "cli")]
@@ -28,7 +50,7 @@ mod parser;
 #[cfg(any(test, feature = "tracing"))]
 mod tracing;
 
-pub use formatter::FormatJournalOptions;
+pub use formatter::{EndOfLine, FormatJournalOptions};
 pub use parser::errors::SyntaxError;
 
 /// Format an hledger journal string file content as a String.

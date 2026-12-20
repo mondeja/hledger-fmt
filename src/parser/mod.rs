@@ -19,6 +19,9 @@ pub type JournalFile<'a> = Vec<JournalCstNode<'a>>;
 #[cfg(test)]
 #[cfg_attr(any(test, feature = "tracing"), derive(Debug, PartialEq))]
 pub enum JournalCstNode<'a> {
+    /// The byte order mark of UTF-8 at the start of the journal
+    ByteOrderMark,
+
     /// An empty line
     EmptyLine,
 
@@ -290,6 +293,10 @@ impl<'a> ParserTempData<'a> {
 /// which can take them or only read them. The parser empties them after, to
 /// reuse them for the next group of directives or transaction.
 pub(crate) trait JournalSink<'a> {
+    /// The byte order mark of UTF-8 at the start of the journal, which
+    /// hledger ignores
+    #[inline]
+    fn byte_order_mark(&mut self) {}
     fn empty_line(&mut self);
     fn single_line_comment(&mut self, comment: IndentedComment<'a>);
     fn multiline_comment(&mut self, content: ByteStr<'a>, ended: bool);
@@ -396,6 +403,11 @@ impl<'a> JournalSink<'a> for IncludedJournalSink<'_, '_, '_> {
 /// Store the nodes in a journal file
 #[cfg(test)]
 impl<'a> JournalSink<'a> for JournalFile<'a> {
+    #[inline]
+    fn byte_order_mark(&mut self) {
+        self.push(JournalCstNode::ByteOrderMark);
+    }
+
     #[inline]
     fn empty_line(&mut self) {
         self.push(JournalCstNode::EmptyLine);
@@ -525,6 +537,12 @@ pub(crate) fn parse_into_with<'a, S: JournalSink<'a>>(
 
     let mut lineno = 1;
     let mut byteno = 0;
+    // like hledger, a byte order mark at the start is not part of the first
+    // line, but the sink keeps it
+    if bytes.starts_with(BYTE_ORDER_MARK) {
+        sink.byte_order_mark();
+        byteno = BYTE_ORDER_MARK.len();
+    }
     let bytes_length = bytes.len();
     while byteno < bytes_length {
         let (mut line_end, line_end_including_newline) =
@@ -983,13 +1001,14 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
     // the entry name ends at two or more consecutive whitespaces (spaces or
     // tabs) or at the end of the line, a single tab is not a separator
     let entry_name_start = end;
+    // all the bytes of the name together, to know if they are ASCII
+    let mut name_bytes = 0;
     while end < line_length {
-        if line[end].is_ascii_whitespace()
-            && end + 1 < line_length
-            && line[end + 1].is_ascii_whitespace()
-        {
+        let c = line[end];
+        if c.is_ascii_whitespace() && end + 1 < line_length && line[end + 1].is_ascii_whitespace() {
             break;
         }
+        name_bytes |= c;
         end += 1;
     }
     let mut entry_name_end = end;
@@ -1003,29 +1022,24 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
     if !data.transaction_has_entries() || data.first_entry_indent == 0 {
         data.first_entry_indent = indent as u16;
     }
-    // the value ends at a comment or at the end of the line
-    let (entry_value_end, comment) = match memchr::memchr2(b';', b'#', &line[end..]) {
-        Some(pos) => {
-            let prefix_pos = end + pos;
-            let comment = InlineComment {
-                content: ByteStr::from(&line[prefix_pos + 1..]),
-                prefix: CommentPrefix::from_byte(line[prefix_pos]),
-            };
-            (prefix_pos, Some(comment))
-        }
-        None => (line_length, None),
-    };
     let mut entry_value_start = end;
-    while entry_value_start < entry_value_end && line[entry_value_start].is_ascii_whitespace() {
+    while entry_value_start < line_length && line[entry_value_start].is_ascii_whitespace() {
         entry_value_start += 1;
     }
 
-    let entry_value = &line[entry_value_start..entry_value_end];
+    // the value ends at a comment or at the end of the line
     let EntryValue {
         amounts,
         separators,
-    } = parse_entry_value(entry_value, &data.decimal_marks);
-    let ascii = line[entry_name_start..entry_value_end].is_ascii();
+        end: entry_value_length,
+        ascii: value_ascii,
+    } = parse_entry_value(&line[entry_value_start..], &data.decimal_marks);
+    let entry_value_end = entry_value_start + entry_value_length;
+    let comment = line.get(entry_value_end).map(|&prefix| InlineComment {
+        content: ByteStr::from(&line[entry_value_end + 1..]),
+        prefix: CommentPrefix::from_byte(prefix),
+    });
+    let ascii = name_bytes.is_ascii() && value_ascii;
     let entry = TransactionEntry {
         name_chars_count: if ascii {
             entry_name.len()
@@ -1175,6 +1189,9 @@ fn save_transaction<'a, S: JournalSink<'a>>(data: &mut ParserTempData<'a>, sink:
     data.transaction_entries.clear();
     data.first_entry_indent = 0;
 }
+
+/// Byte order mark of UTF-8
+pub(crate) const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
 
 #[inline(always)]
 const fn is_directive_delimiter(byte: u8) -> bool {
@@ -1594,6 +1611,10 @@ unsafe fn maybe_start_with_directive(line: &[u8]) -> Option<&[u8]> {
 pub(crate) struct EntryValue<'a> {
     pub amounts: [EntryAmount<'a>; 3],
     pub separators: [ByteStr<'a>; 2],
+    /// End of the value, at the prefix of a comment or at the end
+    pub end: usize,
+    /// If the value is ASCII
+    pub ascii: bool,
 }
 
 /// Range of bytes of an entry value
@@ -1665,8 +1686,16 @@ pub(crate) fn parse_entry_value<'v>(
     let mut phase = CommodityBefore;
     let mut quoted = false;
     let mut spaces_in_a_row = 0u32;
+    let mut end = value.len();
+    // all the bytes of the value together, to know if they are ASCII
+    let mut bytes = 0;
 
     for (i, &c) in value.iter().enumerate() {
+        if c == b';' || c == b'#' {
+            end = i;
+            break;
+        }
+        bytes |= c;
         match phase {
             CommodityBefore => {
                 if c.is_ascii_whitespace() {
@@ -1692,7 +1721,13 @@ pub(crate) fn parse_entry_value<'v>(
                 }
             }
             Number => {
-                if is_number_char(c) {
+                if is_number_char(c)
+                    // a space between digits is a digit group mark, like for
+                    // hledger, as in `1 000,00`
+                    || (c == b' '
+                        && value[i - 1].is_ascii_digit()
+                        && value.get(i + 1).is_some_and(u8::is_ascii_digit))
+                {
                     amounts[n].extend_to(i);
                 } else if c.is_ascii_whitespace() {
                     phase = CommodityAfter;
@@ -1739,10 +1774,12 @@ pub(crate) fn parse_entry_value<'v>(
                     if n == 2 {
                         // the last amount takes the rest of the value, so
                         // unexpected content after it is not lost
-                        amounts[2] = Span {
-                            start: i,
-                            end: value.len(),
-                        };
+                        end =
+                            memchr::memchr2(b';', b'#', &value[i..]).map_or(value.len(), |p| i + p);
+                        if !value[i..end].is_ascii() {
+                            bytes = 0x80;
+                        }
+                        amounts[2] = Span { start: i, end };
                         break;
                     }
                     // the first byte of the second amount is not classified
@@ -1768,5 +1805,7 @@ pub(crate) fn parse_entry_value<'v>(
             }
         }),
         separators: separators.map(|span| ByteStr::from(&value[span.start..span.end])),
+        end,
+        ascii: bytes.is_ascii(),
     }
 }

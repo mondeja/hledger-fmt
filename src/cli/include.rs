@@ -211,8 +211,6 @@ impl IncludedFiles for Includes<'_> {
             let Ok(content) = std::fs::read(&path) else {
                 continue;
             };
-            // hledger ignores the byte order mark of UTF-8
-            let content = content.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&content);
 
             // the file inherits the decimal marks declared before, which are
             // the ones declared in the file being read and the ones that it
@@ -230,7 +228,7 @@ impl IncludedFiles for Includes<'_> {
             self.dir = Some(parent_dir(&canonical));
             self.including.push(canonical);
             self.inherited.push(inherited);
-            declare_included_decimal_marks(content, self, &mut declared);
+            declare_included_decimal_marks(&content, self, &mut declared);
             self.inherited.pop();
             let canonical = self.including.pop().unwrap_or_default();
             self.dir = Some(dir.clone());

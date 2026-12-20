@@ -1,6 +1,8 @@
 use crate::{
-    formatter::{format_bytes, format_bytes_if_changed, format_content, FormatJournalOptions},
-    parser::{parse_content, DecimalMarks},
+    formatter::{
+        ends_lines_with_crlf, format_bytes, format_content, EndOfLine, FormatJournalOptions,
+    },
+    parser::parse_content,
 };
 
 /// Add a newline to the end of the string if it doesn't have one.
@@ -16,7 +18,7 @@ fn with_ending_newline(s: &str) -> String {
 
 fn assert_raw_format(content: &str, expected: &str) {
     let parsed = parse_content(content.as_bytes()).unwrap();
-    let buffer = format_content(&parsed);
+    let buffer = format_content(&parsed, ends_lines_with_crlf(content.as_bytes()));
     // formatting while parsing gives the same result as formatting the tree
     let streamed = format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
     assert!(
@@ -801,6 +803,66 @@ fn entry_comments_aligned_after_long_titles_by_characters() {
     );
 }
 
+#[test]
+fn amounts_with_spaces_as_digit_group_marks() {
+    // hledger reads spaces between digits as digit group marks, so the
+    // amounts are kept together
+    assert_format(
+        "2025-01-01 groups
+    a  1 000,25 EUR
+    b  -1 000 EUR
+    c  1 000 000,50 EUR
+    d  EUR 1 000,25
+    e  10,50 EUR
+    f
+
+2025-01-02 cost and assertion
+    a  2 000 USD @ 1 000,50 EUR = 2 000 USD
+    b
+",
+        "2025-01-01 groups
+    a      1 000,25 EUR
+    b     -1 000 EUR
+    c  1 000 000,50 EUR
+    d  EUR 1 000,25
+    e         10,50 EUR
+    f
+
+2025-01-02 cost and assertion
+    a  2 000 USD  @  1 000,50 EUR  =  2 000 USD
+    b
+",
+    );
+}
+
+#[test]
+fn byte_order_mark_at_the_start() {
+    // hledger ignores the byte order mark, so the directive of the first line
+    // is read, but formatting keeps the mark
+    assert_raw_format(
+        "\u{feff}commodity   1,000. JPY
+
+2025-01-01 x
+    a  9,999 JPY
+    b  100.50 EUR
+    c
+",
+        "\u{feff}commodity 1,000. JPY
+
+2025-01-01 x
+    a  9,999 JPY
+    b    100.50 EUR
+    c
+",
+    );
+    assert_raw_format("\u{feff}", "\u{feff}");
+    assert_raw_format("\u{feff}\n", "\u{feff}\n");
+    assert_raw_format(
+        "\u{feff}; comment\n2025-01-01   x\n",
+        "\u{feff}; comment\n2025-01-01 x\n",
+    );
+}
+
 // https://github.com/mondeja/hledger-fmt/issues/79
 #[test]
 fn decimal_marks_declared_by_commodity_directives() {
@@ -1202,10 +1264,91 @@ end comment
 
 #[test]
 fn carriage_returns_at_the_end_of_lines() {
-    assert_format(
+    // the lines end like the first one, without other carriage returns
+    assert_raw_format(
         "2026-01-01 x\r\r\n    a  1\r\n    b\r\r",
+        "2026-01-01 x\r\n    a  1\r\n    b\r\n",
+    );
+    assert_raw_format(
+        "2026-01-01 x\n    a  1\r\n    b\r\r",
         "2026-01-01 x\n    a  1\n    b\n",
     );
+}
+
+#[test]
+fn end_of_line_option() {
+    let format = |content: &str, end_of_line| {
+        let opts = FormatJournalOptions::default().with_end_of_line(end_of_line);
+        String::from_utf8(format_bytes(content.as_bytes(), &opts).unwrap()).unwrap()
+    };
+    let lf = "2026-01-01 x\n    a   1\n    b\n";
+    let crlf = "2026-01-01 x\r\n    a   1\r\n    b\r\n";
+    let formatted_lf = "2026-01-01 x\n    a  1\n    b\n";
+    let formatted_crlf = "2026-01-01 x\r\n    a  1\r\n    b\r\n";
+    for content in [lf, crlf] {
+        assert_eq!(format(content, EndOfLine::Lf), formatted_lf);
+        assert_eq!(format(content, EndOfLine::Crlf), formatted_crlf);
+    }
+    assert_eq!(format(lf, EndOfLine::Auto), formatted_lf);
+    assert_eq!(format(crlf, EndOfLine::Auto), formatted_crlf);
+    assert_eq!(
+        FormatJournalOptions::default().end_of_line(),
+        EndOfLine::Auto
+    );
+}
+
+#[test]
+fn end_of_line_from_str() {
+    assert_eq!("auto".parse(), Ok(EndOfLine::Auto));
+    assert_eq!("lf".parse(), Ok(EndOfLine::Lf));
+    assert_eq!("LF".parse(), Ok(EndOfLine::Lf));
+    assert_eq!("CrLf".parse(), Ok(EndOfLine::Crlf));
+    assert_eq!("cr".parse::<EndOfLine>(), Err(()));
+    assert_eq!("".parse::<EndOfLine>(), Err(()));
+}
+
+#[test]
+fn crlf_line_endings_are_kept() {
+    // the multiline comments are kept as they are, with their line endings
+    let content = concat!(
+        "commodity   1,000.00 USD   ; dollar\r\n",
+        "account assets\r\n",
+        "\r\n",
+        "; comment\r\n",
+        "2026-01-01   x  ; title\r\n",
+        "    a     $10  ; entry\r\n",
+        "    ; comment\r\n",
+        "    b\r\n",
+        "   \r\n",
+        "comment\r\n",
+        "  first\r\n",
+        "  second\n",
+        "end comment\r\n",
+        "2026-01-02 y\r\n",
+        "    a  1 USD\r\n",
+        "    b",
+    );
+    let expected = concat!(
+        "commodity 1,000.00 USD  ; dollar\r\n",
+        "account assets\r\n",
+        "\r\n",
+        "; comment\r\n",
+        "2026-01-01 x  ; title\r\n",
+        "    a  $10    ; entry\r\n",
+        "    ; comment\r\n",
+        "    b\r\n",
+        "\r\n",
+        "comment\r\n",
+        "  first\r\n",
+        "  second\n",
+        "end comment\r\n",
+        "2026-01-02 y\r\n",
+        "    a  1 USD\r\n",
+        "    b\r\n",
+    );
+    assert_raw_format(content, expected);
+    // formatted, so formatting it doesn't change it
+    assert_raw_format(expected, expected);
 }
 
 #[test]
@@ -1245,7 +1388,7 @@ fn entry_values_longer_than_u16_max_bytes() {
         "2026-01-01 x\n    a  1 {} = 2 B\n    b\n",
         "€".repeat(30_000)
     );
-    let formatted = format_content(&parse_content(content.as_bytes()).unwrap());
+    let formatted = format_content(&parse_content(content.as_bytes()).unwrap(), false);
     assert!(
         core::str::from_utf8(&formatted).is_ok(),
         "formatted content must be valid UTF-8"
@@ -1267,8 +1410,9 @@ fn formatting_fuzz_corpus_is_idempotent_and_only_changes_whitespace() {
         let file_name = path.file_name().unwrap().to_string_lossy().to_string();
         let content = read_corpus_file(&file_name);
 
-        let first = format_content(&parse_content(content.as_bytes()).unwrap());
-        let second = format_content(&parse_content(&first).unwrap());
+        let crlf = ends_lines_with_crlf(content.as_bytes());
+        let first = format_content(&parse_content(content.as_bytes()).unwrap(), crlf);
+        let second = format_content(&parse_content(&first).unwrap(), crlf);
         assert!(first == second, "formatting {file_name} is not idempotent");
         let streamed = format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
         assert!(
@@ -1283,77 +1427,98 @@ fn formatting_fuzz_corpus_is_idempotent_and_only_changes_whitespace() {
     }
 }
 
-/// Check that formatting a content only if it changes gives none when the
-/// formatted content is the same, or the same formatted content otherwise
-fn assert_format_if_changed(content: &[u8]) {
-    let opts = FormatJournalOptions::default().with_estimated_length(content.len());
-    let formatted = format_bytes(content, &opts).unwrap();
-    let if_changed =
-        format_bytes_if_changed(content, &opts, None, DecimalMarks::default()).unwrap();
-    if formatted == content {
-        assert!(
-            if_changed.is_none(),
-            "{:?}",
-            String::from_utf8_lossy(content)
-        );
-    } else {
-        assert!(
-            if_changed.as_deref() == Some(&formatted[..]),
-            "{:?}",
-            String::from_utf8_lossy(content)
-        );
-    }
-}
+/// Formatting only if the content changes, which only the CLI does
+#[cfg(feature = "cli")]
+mod if_changed {
+    use super::*;
+    use crate::{formatter::format_bytes_if_changed, parser::DecimalMarks};
 
-#[test]
-fn format_if_changed_like_format() {
-    let mut paths: Vec<_> = std::fs::read_dir("fuzz/corpus")
+    /// Check that formatting a content only if it changes gives none when the
+    /// formatted content is the same, or the same formatted content otherwise
+    fn assert_format_if_changed(content: &[u8]) {
+        let opts = FormatJournalOptions::default().with_estimated_length(content.len());
+        let formatted = format_bytes(content, &opts).unwrap();
+        let if_changed =
+            format_bytes_if_changed(content, &opts, None, DecimalMarks::default()).unwrap();
+        if formatted == content {
+            assert!(
+                if_changed.is_none(),
+                "{:?}",
+                String::from_utf8_lossy(content)
+            );
+        } else {
+            assert!(
+                if_changed.as_deref() == Some(&formatted[..]),
+                "{:?}",
+                String::from_utf8_lossy(content)
+            );
+        }
+    }
+
+    #[test]
+    fn format_if_changed_like_format() {
+        let mut paths: Vec<_> = std::fs::read_dir("fuzz/corpus")
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .collect();
+        paths.sort();
+        for path in paths {
+            let content = read_corpus_file(&path.file_name().unwrap().to_string_lossy());
+            assert_format_if_changed(content.as_bytes());
+            let formatted =
+                format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
+            assert_format_if_changed(&formatted);
+        }
+    }
+
+    #[test]
+    fn format_if_changed_compares_in_chunks() {
+        // contents of several compared chunks, with long lines to parse few
+        let description = "food ".repeat(200).trim_end().to_string();
+        let formatted_transaction =
+            format!("2015-10-16 {description}\n  expenses:food  $10\n  assets\n\n");
+        let transactions = 200;
+        let formatted = formatted_transaction.repeat(transactions);
+        assert!(formatted.len() > 4 * crate::formatter::COMPARED_CHUNK_LENGTH);
+        assert!(format_bytes_if_changed(
+            formatted.as_bytes(),
+            &FormatJournalOptions::default(),
+            None,
+            DecimalMarks::default(),
+        )
         .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.is_file())
-        .collect();
-    paths.sort();
-    for path in paths {
-        let content = read_corpus_file(&path.file_name().unwrap().to_string_lossy());
-        assert_format_if_changed(content.as_bytes());
-        let formatted = format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
-        assert_format_if_changed(&formatted);
-    }
-}
+        .is_none());
 
-#[test]
-fn format_if_changed_compares_in_chunks() {
-    // contents of several compared chunks, with long lines to parse few
-    let description = "food ".repeat(200).trim_end().to_string();
-    let formatted_transaction =
-        format!("2015-10-16 {description}\n  expenses:food  $10\n  assets\n\n");
-    let transactions = 200;
-    let formatted = formatted_transaction.repeat(transactions);
-    assert!(formatted.len() > 4 * super::COMPARED_CHUNK_LENGTH);
-    assert!(format_bytes_if_changed(
-        formatted.as_bytes(),
-        &FormatJournalOptions::default(),
-        None,
-        DecimalMarks::default(),
-    )
-    .unwrap()
-    .is_none());
+        // changed at the start, in the middle and at the end
+        let unformatted_transaction =
+            format!("2015-10-16 {description}\n  expenses:food     $10\n  assets\n\n");
+        for position in [0, transactions / 2, transactions - 1] {
+            let content = format!(
+                "{}{}{}",
+                formatted_transaction.repeat(position),
+                unformatted_transaction,
+                formatted_transaction.repeat(transactions - position - 1)
+            );
+            assert_format_if_changed(content.as_bytes());
+        }
 
-    // changed at the start, in the middle and at the end
-    let unformatted_transaction =
-        format!("2015-10-16 {description}\n  expenses:food     $10\n  assets\n\n");
-    for position in [0, transactions / 2, transactions - 1] {
-        let content = format!(
-            "{}{}{}",
-            formatted_transaction.repeat(position),
-            unformatted_transaction,
-            formatted_transaction.repeat(transactions - position - 1)
-        );
-        assert_format_if_changed(content.as_bytes());
+        // the formatted content is longer, as it ends with a newline
+        assert_format_if_changed(formatted.trim_end().as_bytes());
     }
 
-    // the formatted content is longer, as it ends with a newline
-    assert_format_if_changed(formatted.trim_end().as_bytes());
+    #[test]
+    fn formatted_crlf_journals_are_unchanged() {
+        assert!(format_bytes_if_changed(
+            b"2026-01-01 x\r\n    a  $10\r\n    b\r\n",
+            &FormatJournalOptions::default(),
+            None,
+            DecimalMarks::default(),
+        )
+        .unwrap()
+        .is_none());
+        assert_format_if_changed(b"2026-01-01   x\r\n    a     $10\r\n    b\r\n");
+    }
 }
 
 // Real-world corpus file tests

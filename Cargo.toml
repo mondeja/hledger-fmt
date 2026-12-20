@@ -44,15 +44,16 @@ std = []
 color = ["dep:anstream", "dep:anstyle", "clap/color"]
 auto-color = ["anstream?/auto", "anstream?/wincon"]
 diff = []
-manpages = ["dep:clap_mangen"]
+manpages = ["dep:clap_mangen", "cli"]
 cli = ["dep:clap", "std"]
-env = []
+env = ["std"]
 gitignore = ["cli"]
 bench = []
 tracing = [
   "dep:tracing",
   "dep:tracing-subscriber",
   "dep:tracing-appender",
+  "std",
 ]
 
 [profile.release]
