@@ -1141,6 +1141,25 @@ fn formatted_journal() {
     }
 }
 
+/// Tests of the CLI built with the features that change its help like the
+/// default features
+#[cfg(all(feature = "diff", not(feature = "gitignore"), not(feature = "tracing")))]
+mod default_features {
+    /// The README shows the help of the CLI built with the default features
+    #[test]
+    fn readme_shows_help() {
+        let help = crate::cli::builder::build().render_long_help().to_string();
+        // without the whitespace at the end of the lines, which is removed
+        let lines: Vec<&str> = help.trim_end().lines().map(str::trim_end).collect();
+        let block = format!("```text\n{}\n```", lines.join("\n"));
+        let readme = std::fs::read_to_string("README.md").unwrap();
+        assert!(
+            readme.contains(&block),
+            "Update the help in README.md:\n\n{block}"
+        );
+    }
+}
+
 /// Tests of the `gitignore` feature
 #[cfg(feature = "gitignore")]
 mod gitignore {

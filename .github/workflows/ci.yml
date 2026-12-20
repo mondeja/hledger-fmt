@@ -206,6 +206,10 @@ jobs:
         run: cargo test --lib --no-default-features
         env:
           RUST_BACKTRACE: full
+      - name: Run library unit tests with the default features
+        run: cargo test --lib default_features
+        env:
+          RUST_BACKTRACE: full
       - name: Check each feature alone
         if: matrix.runs-on == 'ubuntu-latest'
         run: |

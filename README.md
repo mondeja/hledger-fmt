@@ -148,15 +148,47 @@ To fix them in place, use the `--fix` option:
 hledger-fmt --fix [FILES]...
 ```
 
-It exits with code:
+<details>
+  <summary>hledger-fmt --help</summary>
 
-- `0` if the journals were formatted already, or `--exit-zero-on-changes` is
-  passed.
-- `1` if a journal can't be read, formatted or written, or the arguments are
-  wrong.
-- `2` if some journals were not formatted, also when `--fix` formats them.
+<!-- markdownlint-disable line-length -->
 
-See `hledger-fmt --help` for more information.
+```text
+An opinionated hledger's journal files formatter.
+
+Usage: hledger-fmt [OPTIONS] [FILES]...
+
+Arguments:
+  [FILES]...
+          Paths of files to format. To read from STDIN pass '-'.
+
+          If not defined, hledger-fmt will search for hledger files in the current directory and its subdirectories (those that have the extensions '.journal', '.hledger' or '.j'). If the paths passed are directories, hledger-fmt will search for hledger files in those directories and their subdirectories.
+
+Options:
+      --fix
+          Fix the files in place. WARNING: this is a potentially destructive operation, make sure to make a backup of your files or print the diff first. If not passed, hledger-fmt will print the diff between the original and the formatted file.
+
+      --stdin-filename <PATH>
+          Path of the journal read from STDIN, which is read without passing '-'. The paths of its 'include' directives are relative to its directory, instead of to the current directory, and errors and diffs show it.
+
+      --no-diff
+          Don't print diff between original and formatted files, but formatted content instead.
+
+      --exit-zero-on-changes
+          Exit with code 0, even if files have been formatted.
+
+  -h, --help
+          Print help.
+
+  -V, --version
+          Print version.
+
+To disable colors in the output, set the environment variable NO_COLOR.
+```
+
+<!-- markdownlint-enable line-length -->
+
+</details>
 
 ### Library
 
