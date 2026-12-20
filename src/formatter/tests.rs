@@ -1,5 +1,8 @@
 use crate::{
-    formatter::{format_bytes, format_bytes_if_changed, format_content, FormatJournalOptions},
+    formatter::{
+        ends_lines_with_crlf, format_bytes, format_bytes_if_changed, format_content,
+        FormatJournalOptions,
+    },
     parser::{parse_content, DecimalMarks},
 };
 
@@ -16,7 +19,7 @@ fn with_ending_newline(s: &str) -> String {
 
 fn assert_raw_format(content: &str, expected: &str) {
     let parsed = parse_content(content.as_bytes()).unwrap();
-    let buffer = format_content(&parsed);
+    let buffer = format_content(&parsed, ends_lines_with_crlf(content.as_bytes()));
     // formatting while parsing gives the same result as formatting the tree
     let streamed = format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
     assert!(
@@ -1262,10 +1265,67 @@ end comment
 
 #[test]
 fn carriage_returns_at_the_end_of_lines() {
-    assert_format(
+    // the lines end like the first one, without other carriage returns
+    assert_raw_format(
         "2026-01-01 x\r\r\n    a  1\r\n    b\r\r",
+        "2026-01-01 x\r\n    a  1\r\n    b\r\n",
+    );
+    assert_raw_format(
+        "2026-01-01 x\n    a  1\r\n    b\r\r",
         "2026-01-01 x\n    a  1\n    b\n",
     );
+}
+
+#[test]
+fn crlf_line_endings_are_kept() {
+    // the multiline comments are kept as they are, with their line endings
+    let content = concat!(
+        "commodity   1,000.00 USD   ; dollar\r\n",
+        "account assets\r\n",
+        "\r\n",
+        "; comment\r\n",
+        "2026-01-01   x  ; title\r\n",
+        "    a     $10  ; entry\r\n",
+        "    ; comment\r\n",
+        "    b\r\n",
+        "   \r\n",
+        "comment\r\n",
+        "  first\r\n",
+        "  second\n",
+        "end comment\r\n",
+        "2026-01-02 y\r\n",
+        "    a  1 USD\r\n",
+        "    b",
+    );
+    let expected = concat!(
+        "commodity 1,000.00 USD  ; dollar\r\n",
+        "account assets\r\n",
+        "\r\n",
+        "; comment\r\n",
+        "2026-01-01 x  ; title\r\n",
+        "    a  $10    ; entry\r\n",
+        "    ; comment\r\n",
+        "    b\r\n",
+        "\r\n",
+        "comment\r\n",
+        "  first\r\n",
+        "  second\n",
+        "end comment\r\n",
+        "2026-01-02 y\r\n",
+        "    a  1 USD\r\n",
+        "    b\r\n",
+    );
+    assert_raw_format(content, expected);
+    // formatted, so formatting it doesn't change it
+    assert_raw_format(expected, expected);
+    assert!(format_bytes_if_changed(
+        expected.as_bytes(),
+        &FormatJournalOptions::default(),
+        None,
+        DecimalMarks::default(),
+    )
+    .unwrap()
+    .is_none());
 }
 
 #[test]
@@ -1305,7 +1365,7 @@ fn entry_values_longer_than_u16_max_bytes() {
         "2026-01-01 x\n    a  1 {} = 2 B\n    b\n",
         "€".repeat(30_000)
     );
-    let formatted = format_content(&parse_content(content.as_bytes()).unwrap());
+    let formatted = format_content(&parse_content(content.as_bytes()).unwrap(), false);
     assert!(
         core::str::from_utf8(&formatted).is_ok(),
         "formatted content must be valid UTF-8"
@@ -1327,8 +1387,9 @@ fn formatting_fuzz_corpus_is_idempotent_and_only_changes_whitespace() {
         let file_name = path.file_name().unwrap().to_string_lossy().to_string();
         let content = read_corpus_file(&file_name);
 
-        let first = format_content(&parse_content(content.as_bytes()).unwrap());
-        let second = format_content(&parse_content(&first).unwrap());
+        let crlf = ends_lines_with_crlf(content.as_bytes());
+        let first = format_content(&parse_content(content.as_bytes()).unwrap(), crlf);
+        let second = format_content(&parse_content(&first).unwrap(), crlf);
         assert!(first == second, "formatting {file_name} is not idempotent");
         let streamed = format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
         assert!(

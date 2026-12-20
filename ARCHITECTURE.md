@@ -129,6 +129,9 @@ output is discarded.
      transaction; `extend_entry` writes each amount part aligned by its
      decimals, and the comments are aligned after the widest last amount.
 3. `push_spaces` writes padding with `Vec::resize`.
+4. `push_newline` ends the lines with LF, or with CRLF when the first line of
+   the journal ends with it (`ends_lines_with_crlf`). The content of multiline
+   comments is kept as it is, with its line endings.
 
 The CLI uses `format_bytes_if_changed` instead, which returns nothing when the
 formatted content is the same as the content. While they are the same, the
