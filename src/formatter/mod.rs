@@ -9,8 +9,6 @@ use crate::parser::{
 };
 #[cfg(feature = "cli")]
 use crate::parser::{DecimalMarks, IncludedFiles};
-#[cfg(test)]
-use crate::parser::{JournalCstNode, JournalFile};
 
 pub struct FormatJournalOptions {
     estimated_length: usize,
@@ -106,22 +104,6 @@ impl FormatJournalOptions {
     pub fn end_of_line(&self) -> EndOfLine {
         self.end_of_line
     }
-}
-
-#[cfg(test)]
-fn format_content(nodes: &JournalFile, crlf: bool) -> Vec<u8> {
-    format_content_with_options(nodes, &FormatJournalOptions::default(), crlf)
-}
-
-#[cfg(test)]
-pub(crate) fn format_content_with_options(
-    nodes: &JournalFile,
-    opts: &FormatJournalOptions,
-    crlf: bool,
-) -> Vec<u8> {
-    let mut buffer = Vec::with_capacity(opts.estimated_length);
-    format_nodes(nodes, &mut buffer, opts.entry_spacing, crlf);
-    buffer
 }
 
 /// If the lines of a journal end with CRLF, like in Windows, which is
@@ -315,65 +297,6 @@ impl<'a> JournalSink<'a> for FormatterSink<'_> {
         if let Some(included_files) = self.included_files.as_deref_mut() {
             included_files.include(files, decimal_marks);
         }
-    }
-}
-
-#[cfg(test)]
-fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize, crlf: bool) {
-    #[cfg(any(test, feature = "tracing"))]
-    {
-        let span = tracing::span!(tracing::Level::TRACE, "format_nodes");
-        let _enter = span.enter();
-        tracing::trace!("nodes={:#?}", nodes);
-    }
-
-    for node in nodes {
-        match node {
-            JournalCstNode::SingleLineComment(comment) => {
-                format_single_line_comment(buffer, comment, crlf);
-            }
-            JournalCstNode::ByteOrderMark => {
-                buffer.extend_from_slice(crate::parser::BYTE_ORDER_MARK);
-            }
-            JournalCstNode::EmptyLine => {
-                push_newline(buffer, crlf);
-            }
-            JournalCstNode::MultilineComment { content, ended } => {
-                format_multiline_comment(buffer, content, *ended, crlf);
-            }
-            JournalCstNode::DirectivesGroup {
-                nodes,
-                max_name_content_len,
-            } => {
-                format_directives_group(buffer, nodes, *max_name_content_len, crlf);
-            }
-            JournalCstNode::Transaction {
-                title,
-                title_comment,
-                entries,
-                first_entry_indent,
-                widths,
-            } => {
-                format_transaction(
-                    buffer,
-                    title,
-                    title_comment.as_ref(),
-                    entries,
-                    *first_entry_indent,
-                    widths,
-                    entry_spacing,
-                    crlf,
-                );
-            }
-        }
-    }
-
-    #[cfg(any(test, feature = "tracing"))]
-    {
-        let span = tracing::span!(tracing::Level::TRACE, "format_nodes(formatted)");
-        let _enter = span.enter();
-
-        tracing::trace!("buffer=\"{}\"", String::from_utf8_lossy(buffer));
     }
 }
 

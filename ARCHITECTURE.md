@@ -194,13 +194,13 @@ re-scans slices to compute display widths.
 - **`bench` feature** – exposes `parse_journal_bytes`, which parses with a sink
   that discards the nodes, to benchmark the parser alone.
 - **Tests**
-  - Unit tests live alongside parser/formatter logic. In tests, `parse_content`
-    collects the nodes into a `JournalFile` (`Vec<JournalCstNode>`), and the
-    formatter tests check that formatting that tree and formatting while
-    parsing give the same output.
+  - Unit tests live alongside parser/formatter logic. In the parser tests,
+    `parse_content` collects the nodes into a `JournalFile`
+    (`Vec<JournalCstNode>`). The formatter tests format while parsing, with
+    `format_bytes`, like the library and the CLI.
   - `formatting_fuzz_corpus_is_idempotent_and_only_changes_whitespace` checks
     that formatting the files of `fuzz/corpus` is idempotent and only changes
-    whitespace, and that formatting them while parsing gives the same output.
+    whitespace.
   - CLI tests in `src/cli/tests.rs`, and documentation tests in the `tests/`
     crate.
 - **Fuzzing (`fuzz/`)** – `fuzz_parse`, `fuzz_format`, `fuzz_roundtrip` and
