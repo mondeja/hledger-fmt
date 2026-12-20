@@ -86,7 +86,7 @@ Look for:
 3. **Enable LTO**: `lto = true` in `Cargo.toml`
 4. **Reduce codegen-units**: `codegen-units = 1` for better optimization
 5. **Use `opt-level = "z"`**: Optimize for size instead of speed, as the
-   `release-small` profile does (`cargo build --profile release-small`)
+   `small` profile does (`cargo build --profile small`)
 6. **Strip symbols**: `strip = true` in release profile
 7. **Minimize dependencies**: Remove unused features with `default-features =
 false`

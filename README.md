@@ -42,7 +42,7 @@ cargo install hledger-fmt
 To build a binary optimized for size:
 
 ```sh
-cargo install hledger-fmt --profile release-small
+cargo install hledger-fmt --profile small
 ```
 
 ### pre-commit
@@ -127,9 +127,7 @@ hledger-fmt = { version = "0.3", default-features = false, features = ["std"] }
 
 When you don't pass files to format, it reads all the files with
 the extensions `.journal`, `.hledger` and `.j` in the current directory
-and its subdirectories. With the `gitignore` feature, inside git repositories
-it skips the files and directories ignored by git (see
-[Following `.gitignore` files](#following-gitignore-files)).
+and its subdirectories.
 
 ```sh
 hledger-fmt [OPTIONS] [FILES]...
@@ -172,29 +170,25 @@ fn main() {
 
 ### Features
 
-- **`color`** (enabled): Build with terminal color support.
-- **`auto-color`** (enabled): Detects if your terminal supports colors.
-- **`diff`** (enabled): Show a diff of the changes made to the files.
-  Adds the `--no-diff` option to disable it.
-- **`cli`** (enabled): Build the CLI binary tool.
 - **`std`**: (enabled) Build with the standard library.
   Disable it to build with `no_std` + `alloc` support.
-- **`env`**: Read configuration from environment variables at run time.
-- **`gitignore`**: Skip the files and directories ignored by git when
-  searching for journals in directories (see
-  [Following `.gitignore` files](#following-gitignore-files)).
+- **`cli`** (enabled): Build the CLI binary tool.
+- **`diff`** (enabled): Show a diff of the changes made to the files.
+  Adds the `--no-diff` option to disable it.
+- **`color`** (enabled): Build with terminal color support.
+- **`auto-color`** (enabled): Detects if your terminal supports colors.
+- **`gitignore`**: Skip the files and directories ignored by git
+  (see [Following `.gitignore` files](#following-gitignore-files)).
   Adds the `--no-gitignore` option to disable it.
+- **`env`**: Read configuration from environment variables at run time.
 - **`tracing`**: Build with tracing support.
   Adds the CLI argument `--trace-file` to write tracing logs to a file.
 
 ### Configuration
 
-By default, hledger-fmt comes with sensible opinionated defaults. You can customize
-them at compile or run time by using the next environment variables:
-
 <!-- markdownlint-disable line-length -->
 
-| Variable name               | Default value | Required feature |                    Description                     |
+| Environment variable        | Default value | Required feature |                    Description                     |
 | --------------------------- | :-----------: | :--------------: | :------------------------------------------------: |
 | `HLEDGER_FMT_ENTRY_SPACING` |      `2`      |                  |  Minimum number of spaces between entry columns.   |
 | `HLEDGER_FMT_GITIGNORE`     |    `true`     |   `gitignore`    | Skip the files ignored by git (`true` or `false`). |
@@ -202,11 +196,9 @@ them at compile or run time by using the next environment variables:
 <!-- markdownlint-enable line-length -->
 
 By default, environment variables are read at compile time only. Enabling the `env`
-feature adds support for reading these variables at runtime.
+feature adds support for reading them at runtime.
 
 ### Following `.gitignore` files
-
-Built with the `gitignore` feature, which is not enabled by default:
 
 ```sh
 cargo install hledger-fmt --features gitignore
@@ -232,14 +224,16 @@ for journals in directories inside git repositories:
 
 Pass the `--no-gitignore` option, or set the `HLEDGER_FMT_GITIGNORE`
 environment variable to `false`, to not skip them. The option takes precedence
-over the environment variable, so with it they are not skipped even if the
-variable is `true`.
+over the environment variable.
 
-Unlike git:
+<details>
+  <summary>Differences with git</summary>
 
 - Files tracked by git are skipped if ignored.
 - `core.ignoreCase` is only read from the configuration of the repository.
 - Global ignore files, like the one set by `core.excludesFile`, are not read.
+
+</details>
 
 [cargo-binstall]: https://github.com/cargo-bins/cargo-binstall
 [hledger]: https://hledger.org

@@ -63,7 +63,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 
-[profile.release-small]
+[profile.small]
 inherits = "release"
 opt-level = "z" # optimize for size
 
