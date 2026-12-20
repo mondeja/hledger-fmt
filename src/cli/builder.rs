@@ -42,6 +42,19 @@ pub fn build() -> Command {
            original and the formatted file.",
                 )
                 .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("stdin-filename")
+                .long("stdin-filename")
+                .help(
+                    "Path of the journal read from STDIN, which is read without passing \
+                     '-'. The paths of its 'include' directives are relative to its \
+                     directory, instead of to the current directory, and errors and diffs \
+                     show it.",
+                )
+                .action(ArgAction::Set)
+                .value_parser(value_parser!(String))
+                .value_name("PATH"),
         );
 
     #[cfg(feature = "diff")]

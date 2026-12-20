@@ -119,7 +119,7 @@ fn format_journals(journals: &[Journal], options: &Options) -> i32 {
 
         // STDIN has no file to write
         let output = match (options.output, journal) {
-            (Output::Fix, FilePathOrStdin::Stdin) => Output::Formatted,
+            (Output::Fix, FilePathOrStdin::Stdin(_)) => Output::Formatted,
             (output, _) => output,
         };
         match (output, formatted) {
@@ -296,12 +296,12 @@ fn write_colored_diff(
 #[cfg(feature = "diff")]
 fn diff_path(journal: &FilePathOrStdin) -> String {
     let mut path = match journal {
-        FilePathOrStdin::FilePath(path) => path
+        FilePathOrStdin::FilePath(path) | FilePathOrStdin::Stdin(Some(path)) => path
             .strip_prefix(".")
             .unwrap_or(path)
             .to_string_lossy()
             .into_owned(),
-        FilePathOrStdin::Stdin => journal.to_string(),
+        FilePathOrStdin::Stdin(None) => journal.to_string(),
     };
     #[cfg(windows)]
     {
@@ -325,12 +325,14 @@ fn write_diff_line(out: &mut impl std::io::Write, line: &[u8]) -> std::io::Resul
     }
 }
 
-/// Read the journals to format: STDIN, if `-` is passed, or the hledger
-/// files passed and the ones in the directories passed, or in the current
-/// directory if no files are passed. Prints the errors found.
+/// Read the journals to format: STDIN, if `-` or `--stdin-filename` is
+/// passed, or the hledger files passed and the ones in the directories
+/// passed, or in the current directory if no files are passed. Prints the
+/// errors found.
 fn read_journals(args: &clap::ArgMatches) -> Result<Vec<Journal>, ()> {
+    let stdin_filename = args.get_one::<String>("stdin-filename");
     let mut paths = Vec::new();
-    let mut stdin = false;
+    let mut stdin = stdin_filename.is_some();
     for path in args.get_many::<String>("files").into_iter().flatten() {
         if path == "-" {
             stdin = true;
@@ -344,7 +346,11 @@ fn read_journals(args: &clap::ArgMatches) -> Result<Vec<Journal>, ()> {
             eprintln!("Cannot read from STDIN and pass files at the same time.");
             return Err(());
         }
-        return read_stdin().map(|content| vec![(FilePathOrStdin::Stdin, content)]);
+        // editors can pass an empty path for new files
+        let path = stdin_filename
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from);
+        return read_stdin().map(|content| vec![(FilePathOrStdin::Stdin(path), content)]);
     }
 
     let search_options = SearchOptions {

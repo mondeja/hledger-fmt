@@ -262,17 +262,23 @@ fn stdin_and_files_at_the_same_time() {
     )
     .unwrap();
 
-    let output = init_cmd(&dir)
-        .args(["-", "test.journal"])
-        .write_stdin("2015-10-16 food\n  expenses:food     $10\n")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr),
-        "Cannot read from STDIN and pass files at the same time.\n"
-    );
+    for args in [
+        &["-", "test.journal"][..],
+        &["--stdin-filename", "stdin.journal", "test.journal"],
+    ] {
+        let output = init_cmd(&dir)
+            .args(args)
+            .write_stdin("2015-10-16 food\n  expenses:food     $10\n")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "Cannot read from STDIN and pass files at the same time.\n",
+            "{args:?}"
+        );
+    }
 }
 
 /// Empty STDIN is an empty journal, which is formatted already
@@ -292,19 +298,28 @@ fn empty_stdin() {
     assert!(output.stderr.is_empty());
 }
 
-/// `--fix` prints formatted STDIN, which has no file to write
+/// `--fix` prints formatted STDIN, which has no file to write, even if
+/// `--stdin-filename` passes its path
 #[test]
 fn fix_stdin() {
-    let output = init_cmd(&tempdir())
-        .args(["--fix", "-"])
-        .write_stdin("2015-10-16 food\n  expenses:food     $10\n")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "2015-10-16 food\n  expenses:food  $10\n"
-    );
+    let dir = tempdir();
+    for args in [
+        &["--fix", "-"][..],
+        &["--fix", "--stdin-filename", "test.journal"],
+    ] {
+        let output = init_cmd(&dir)
+            .args(args)
+            .write_stdin("2015-10-16 food\n  expenses:food     $10\n")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "2015-10-16 food\n  expenses:food  $10\n",
+            "{args:?}"
+        );
+    }
+    assert!(!dir.path().join("test.journal").exists());
 }
 
 /// Files that `--fix` can't write exit with code 1, even with
@@ -566,6 +581,76 @@ fn files_included_by_stdin() {
     b  9,999 JPY
 "
     );
+}
+
+/// The paths of the `include` directives of STDIN are relative to the
+/// directory of the journal that `--stdin-filename` passes, which reads STDIN
+/// without passing `-`
+#[test]
+fn files_included_by_stdin_with_filename() {
+    let dir = tempdir();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    std::fs::write(dir.path().join("sub/jpy.journal"), "commodity 1,000. JPY\n").unwrap();
+    let journal = format!("include jpy.journal\n{TRANSACTION_WITH_DECIMAL_MARKS}");
+
+    let output = init_cmd(&dir)
+        .args(["--no-diff", "--stdin-filename", "sub/main.journal"])
+        .write_stdin(journal.clone())
+        .output()
+        .unwrap();
+    let formatted = "include jpy.journal
+
+2025-01-01 cash
+    a    100.50 EUR
+    b  9,999 JPY
+";
+    assert_eq!(String::from_utf8_lossy(&output.stdout), formatted);
+
+    // relative to the current directory, the included file is not found
+    let output = init_cmd(&dir)
+        .args(["--no-diff", "-"])
+        .write_stdin(journal)
+        .output()
+        .unwrap();
+    assert_ne!(String::from_utf8_lossy(&output.stdout), formatted);
+}
+
+/// The errors and the diffs of STDIN show the path that `--stdin-filename`
+/// passes, unless it is empty, like editors can pass for new files
+#[test]
+fn stdin_filename_in_errors_and_diffs() {
+    let output = init_cmd(&tempdir())
+        .args(["--stdin-filename", "sub/main.journal"])
+        .write_stdin("2015-10-16 food\n  expenses:food     $10\n")
+        .env_remove("CLICOLOR_FORCE")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        concat!(
+            "--- a/sub/main.journal\n",
+            "+++ b/sub/main.journal\n",
+            "@@ -1,2 +1,2 @@\n",
+            " 2015-10-16 food\n",
+            "-  expenses:food     $10\n",
+            "+  expenses:food  $10\n",
+        )
+    );
+
+    for (path, name) in [("sub/main.journal", "sub/main.journal"), ("", "[STDIN]")] {
+        let output = init_cmd(&tempdir())
+            .args(["--stdin-filename", path])
+            .write_stdin("  foo\n")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.starts_with(&format!("hledger-fmt error: {name}:1:3:\n")),
+            "{stderr}"
+        );
+    }
 }
 
 /// `HLEDGER_FMT_END_OF_LINE` sets the line endings of the formatted journals,

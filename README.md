@@ -68,7 +68,7 @@ _settings.json_:
 {
   "customLocalFormatters.formatters": [
     {
-      "command": "hledger-fmt - --no-diff --exit-zero-on-changes",
+      "command": "hledger-fmt --stdin-filename \"${file}\" --no-diff --exit-zero-on-changes",
       "languages": ["hledger"]
     }
   ]
@@ -95,7 +95,12 @@ _settings.json_:
       "formatter": {
         "external": {
           "command": "hledger-fmt",
-          "arguments": ["-", "--no-diff", "--exit-zero-on-changes"]
+          "arguments": [
+            "--stdin-filename",
+            "{buffer_path}",
+            "--no-diff",
+            "--exit-zero-on-changes"
+          ]
         }
       }
     }

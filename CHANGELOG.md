@@ -6,6 +6,7 @@
 
 - Add the `HLEDGER_FMT_END_OF_LINE` environment variable to end the lines with
   `lf` or `crlf`, instead of like the first line of each journal (`auto`).
+- Add the `--stdin-filename` option to pass the path of the journal of STDIN.
 
 ### Changes
 

@@ -160,20 +160,23 @@ impl<'j> Includes<'j> {
         }
     }
 
-    /// Directory of the journal, which is the current directory for STDIN,
-    /// adding the journal to the including files
+    /// Directory of the journal, which is the current directory for STDIN
+    /// without the path of its journal, adding the journal to the including
+    /// files
     #[cold]
     fn journal_dir(&mut self) -> PathBuf {
         match self.journal {
-            FilePathOrStdin::FilePath(path) => match path.canonicalize() {
-                Ok(canonical) => {
-                    let dir = parent_dir(&canonical);
-                    self.including.push(canonical);
-                    dir
+            FilePathOrStdin::FilePath(path) | FilePathOrStdin::Stdin(Some(path)) => {
+                match path.canonicalize() {
+                    Ok(canonical) => {
+                        let dir = parent_dir(&canonical);
+                        self.including.push(canonical);
+                        dir
+                    }
+                    Err(_) => parent_dir(path),
                 }
-                Err(_) => parent_dir(path),
-            },
-            FilePathOrStdin::Stdin => std::env::current_dir().unwrap_or_default(),
+            }
+            FilePathOrStdin::Stdin(None) => std::env::current_dir().unwrap_or_default(),
         }
     }
 }
