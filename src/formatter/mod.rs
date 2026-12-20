@@ -65,42 +65,8 @@ impl Default for FormatJournalOptions {
     fn default() -> Self {
         Self {
             estimated_length: 1024,
-            entry_spacing: {
-                let compile_time_value = option_env!("HLEDGER_FMT_ENTRY_SPACING")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(2);
-
-                #[cfg(feature = "env")]
-                {
-                    std::env::var("HLEDGER_FMT_ENTRY_SPACING")
-                        .ok()
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(compile_time_value)
-                }
-
-                #[cfg(not(feature = "env"))]
-                {
-                    compile_time_value
-                }
-            },
-            end_of_line: {
-                let compile_time_value = option_env!("HLEDGER_FMT_END_OF_LINE")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or_default();
-
-                #[cfg(feature = "env")]
-                {
-                    std::env::var("HLEDGER_FMT_END_OF_LINE")
-                        .ok()
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(compile_time_value)
-                }
-
-                #[cfg(not(feature = "env"))]
-                {
-                    compile_time_value
-                }
-            },
+            entry_spacing: env_config!("HLEDGER_FMT_ENTRY_SPACING", 2),
+            end_of_line: env_config!("HLEDGER_FMT_END_OF_LINE", EndOfLine::default()),
         }
     }
 }

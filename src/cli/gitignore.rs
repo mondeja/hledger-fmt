@@ -14,22 +14,7 @@ use std::{ffi::OsStr, path::Path};
 /// If the files and directories ignored by `.gitignore` files are skipped,
 /// configured by the `HLEDGER_FMT_GITIGNORE` environment variable
 pub(super) fn follow_gitignore() -> bool {
-    let compile_time_value = option_env!("HLEDGER_FMT_GITIGNORE")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(true);
-
-    #[cfg(feature = "env")]
-    {
-        std::env::var("HLEDGER_FMT_GITIGNORE")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(compile_time_value)
-    }
-
-    #[cfg(not(feature = "env"))]
-    {
-        compile_time_value
-    }
+    env_config!("HLEDGER_FMT_GITIGNORE", true)
 }
 
 /// Rules of the repositories that contain the directories being walked
