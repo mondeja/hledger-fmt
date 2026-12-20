@@ -1,6 +1,6 @@
 use crate::{
     formatter::{format_bytes, format_bytes_if_changed, format_content, FormatJournalOptions},
-    parser::parse_content,
+    parser::{parse_content, DecimalMarks},
 };
 use similar::{ChangeTag, TextDiff};
 
@@ -789,6 +789,175 @@ fn transaction_title_normalized_aligns_entry_comments() {
     );
 }
 
+// https://github.com/mondeja/hledger-fmt/issues/79
+#[test]
+fn decimal_marks_declared_by_commodity_directives() {
+    // hledger reads `9,999 JPY` as 9999, as the decimal mark of JPY is `.`
+    assert_format(
+        r#"commodity 1,000. JPY
+commodity 1,000.00 PLN
+commodity 1,000.00 EUR
+
+2025-01-01 cash
+    assets:cash:EUR  100.50 EUR
+    assets:cash:JPY  9,999 JPY
+    assets:cash:PLN  100.50 PLN
+"#,
+        r#"commodity 1,000. JPY
+commodity 1,000.00 PLN
+commodity 1,000.00 EUR
+
+2025-01-01 cash
+    assets:cash:EUR    100.50 EUR
+    assets:cash:JPY  9,999 JPY
+    assets:cash:PLN    100.50 PLN
+"#,
+    );
+}
+
+#[test]
+fn decimal_marks_without_directives() {
+    // like hledger, a period or a comma once is the decimal mark, even if
+    // three digits follow it, wherever the commodity is, and repeated ones
+    // are digit group marks, so the number is integer
+    assert_format(
+        r#"2025-01-01 cash
+    assets:cash:EUR  100.50 EUR
+    assets:cash:JPY  9,999 JPY
+    assets:cash:USD  USD 9,999
+    assets:bank:JPY  1,999,999 JPY
+"#,
+        r#"2025-01-01 cash
+    assets:cash:EUR        100.50 EUR
+    assets:cash:JPY          9,999 JPY
+    assets:cash:USD      USD 9,999
+    assets:bank:JPY  1,999,999 JPY
+"#,
+    );
+}
+
+#[test]
+fn decimal_marks_declared_by_decimal_mark_and_default_commodity_directives() {
+    assert_format(
+        r#"decimal-mark .
+
+2025-01-01 cash
+    assets:cash:EUR  100.50 EUR
+    assets:cash:JPY  9,999 JPY
+"#,
+        r#"decimal-mark .
+
+2025-01-01 cash
+    assets:cash:EUR    100.50 EUR
+    assets:cash:JPY  9,999 JPY
+"#,
+    );
+
+    // the decimal mark of the `D` directive is the one of the amounts
+    // without commodity and of the rest when they have a separator once
+    assert_format(
+        r#"D 1.000,00 EUR
+
+2025-01-01 cash
+    assets:cash:EUR  100,50
+    assets:cash:JPY  9.999 JPY
+"#,
+        r#"D 1.000,00 EUR
+
+2025-01-01 cash
+    assets:cash:EUR    100,50
+    assets:cash:JPY  9.999 JPY
+"#,
+    );
+}
+
+#[test]
+fn decimal_marks_declared_by_format_subdirectives() {
+    assert_format(
+        r#"commodity JPY
+  format 1,000. JPY
+
+2025-01-01 cash
+    a  100.50 EUR
+    b  9,999 JPY
+"#,
+        r#"commodity JPY
+  format 1,000. JPY
+
+2025-01-01 cash
+    a    100.50 EUR
+    b  9,999 JPY
+"#,
+    );
+}
+
+#[test]
+fn decimal_marks_declared_after_amounts() {
+    // like for hledger, the directives only apply to the amounts after them
+    assert_format(
+        r#"2025-01-01 before
+    a  100.50 EUR
+    b  9,999 JPY
+
+commodity 1,000. JPY
+
+2025-01-02 after
+    a  100.50 EUR
+    b  9,999 JPY
+"#,
+        r#"2025-01-01 before
+    a  100.50 EUR
+    b    9,999 JPY
+
+commodity 1,000. JPY
+
+2025-01-02 after
+    a    100.50 EUR
+    b  9,999 JPY
+"#,
+    );
+}
+
+#[test]
+fn decimal_marks_declared_by_commodity_directives_with_comments() {
+    assert_format(
+        r#"commodity 1,000. JPY  ; yen
+
+2025-01-01 cash
+    a  100.50 EUR
+    b  9,999 JPY
+"#,
+        r#"commodity 1,000. JPY  ; yen
+
+2025-01-01 cash
+    a    100.50 EUR
+    b  9,999 JPY
+"#,
+    );
+}
+
+#[test]
+fn decimal_marks_of_quoted_commodities_and_amounts_without_commodity() {
+    assert_format(
+        r#"commodity 1.000,00 "AB C"
+commodity 1.000,00
+
+2025-01-01 cash
+    a  100,50 EUR
+    b  9.999 "AB C"
+    c  9.999
+"#,
+        r#"commodity 1.000,00 "AB C"
+commodity 1.000,00
+
+2025-01-01 cash
+    a    100,50 EUR
+    b  9.999 "AB C"
+    c  9.999
+"#,
+    );
+}
+
 // https://github.com/mondeja/hledger-fmt/issues/32
 #[test]
 fn transaction_with_multiple_currency_formatting() {
@@ -1021,8 +1190,6 @@ end comment
 
 #[test]
 fn carriage_returns_at_the_end_of_lines() {
-    // carriage returns ending lines are whitespace, so formatting removes
-    // all of them, including in the last line without newline
     assert_format(
         "2026-01-01 x\r\r\n    a  1\r\n    b\r\r",
         "2026-01-01 x\n    a  1\n    b\n",
@@ -1038,7 +1205,6 @@ fn multiline_comment_not_ended_at_end_of_file() {
 
 #[test]
 fn empty_lines_inside_multiline_comment() {
-    // empty lines are part of the comment content, not moved before it
     assert_noop_format(
         r"comment
 first
@@ -1076,7 +1242,7 @@ fn entry_values_longer_than_u16_max_bytes() {
 }
 
 #[test]
-fn corpus_formatting_invariants() {
+fn formatting_fuzz_corpus_is_idempotent_and_only_changes_whitespace() {
     let mut paths: Vec<_> = std::fs::read_dir("fuzz/corpus")
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -1098,7 +1264,6 @@ fn corpus_formatting_invariants() {
             "formatting {file_name} while parsing differs from formatting the tree"
         );
 
-        // only whitespace changes
         assert!(
             non_whitespace(content.as_bytes()) == non_whitespace(&first),
             "formatting {file_name} changes more than whitespace"
@@ -1111,7 +1276,8 @@ fn corpus_formatting_invariants() {
 fn assert_format_if_changed(content: &[u8]) {
     let opts = FormatJournalOptions::default().with_estimated_length(content.len());
     let formatted = format_bytes(content, &opts).unwrap();
-    let if_changed = format_bytes_if_changed(content, &opts).unwrap();
+    let if_changed =
+        format_bytes_if_changed(content, &opts, None, DecimalMarks::default()).unwrap();
     if formatted == content {
         assert!(
             if_changed.is_none(),
@@ -1152,11 +1318,14 @@ fn format_if_changed_compares_in_chunks() {
     let transactions = 200;
     let formatted = formatted_transaction.repeat(transactions);
     assert!(formatted.len() > 4 * super::COMPARED_CHUNK_LENGTH);
-    assert!(
-        format_bytes_if_changed(formatted.as_bytes(), &FormatJournalOptions::default())
-            .unwrap()
-            .is_none()
-    );
+    assert!(format_bytes_if_changed(
+        formatted.as_bytes(),
+        &FormatJournalOptions::default(),
+        None,
+        DecimalMarks::default(),
+    )
+    .unwrap()
+    .is_none());
 
     // changed at the start, in the middle and at the end
     let unformatted_transaction =
@@ -1180,10 +1349,8 @@ fn format_if_changed_compares_in_chunks() {
 
 #[test]
 fn corpus_multicurrency_example() {
-    // Test basic multicurrency transaction formatting
     let content = read_corpus_file("multicurrency.journal");
 
-    // Extract specific transactions to test formatting
     let test_input = r#"2015-01-01 * Opening state 1
     Equity:Opening Balances                     -100.00 HRK
     Assets:Cash                                  100.00 HRK
@@ -1204,17 +1371,14 @@ fn corpus_multicurrency_example() {
 
     assert_format(test_input, expected);
 
-    // Also verify the entire file can be parsed and formatted
     let parsed = parse_content(content.as_bytes());
     assert!(parsed.is_ok(), "Failed to parse multicurrency.journal");
 }
 
 #[test]
 fn corpus_balance_assertions() {
-    // Test balance assertions with multiple currencies
     let content = read_corpus_file("uk-finances.journal");
 
-    // Extract specific transactions to test formatting
     let test_input = r#"2016-01-01 opening balances
     assets:Lloyds:current                   £650.00 = £650.00
     assets:Lloyds:savings                      £500 = £500
@@ -1231,17 +1395,14 @@ fn corpus_balance_assertions() {
 
     assert_format(test_input, expected);
 
-    // Also verify the entire file can be parsed and formatted
     let parsed = parse_content(content.as_bytes());
     assert!(parsed.is_ok(), "Failed to parse uk-finances.journal");
 }
 
 #[test]
 fn corpus_transaction_codes() {
-    // Test transactions with codes in parentheses
     let content = read_corpus_file("uk-finances.journal");
 
-    // Extract specific transactions to test formatting
     let test_input = r#"2016-03-30 (BGC) EMPLOYER INC
     assets:Lloyds:current         £664.72 = £1314.72
     income:employer
@@ -1262,17 +1423,14 @@ fn corpus_transaction_codes() {
 
     assert_format(test_input, expected);
 
-    // Also verify the entire file can be parsed and formatted
     let parsed = parse_content(content.as_bytes());
     assert!(parsed.is_ok(), "Failed to parse uk-finances.journal");
 }
 
 #[test]
 fn corpus_stock_trading() {
-    // Test stock trading with lot prices
     let content = read_corpus_file("stock-trading.journal");
 
-    // Extract specific transactions to test formatting
     let test_input = r#"2023-01-05 Buy AAPL
     Asset:Stocks                                  5 AAPL @ 160 USD
     Asset:Bank
@@ -1297,17 +1455,14 @@ fn corpus_stock_trading() {
 
     assert_format(test_input, expected);
 
-    // Also verify the entire file can be parsed and formatted
     let parsed = parse_content(content.as_bytes());
     assert!(parsed.is_ok(), "Failed to parse stock-trading.journal");
 }
 
 #[test]
 fn corpus_price_directives() {
-    // Test market price directives
     let content = read_corpus_file("stock-trading.journal");
 
-    // Extract price directives to test
     let test_input = r#"P 2023-01-06 "AAPL" 129.42239379882812 USD
 P 2023-01-09 "AAPL" 129.9515838623047 USD
 P 2023-01-10 "AAPL" 130.53070068359375 USD
@@ -1315,17 +1470,14 @@ P 2023-01-10 "AAPL" 130.53070068359375 USD
 
     assert_noop_format(test_input);
 
-    // Also verify the entire file can be parsed and formatted
     let parsed = parse_content(content.as_bytes());
     assert!(parsed.is_ok(), "Failed to parse stock-trading.journal");
 }
 
 #[test]
 fn corpus_commodity_with_format() {
-    // Test commodity declarations with format subdirectives
     let content = read_corpus_file("multi-bank-currencies.journal");
 
-    // Extract commodity declarations to test
     let test_input = r#"commodity ILS
   format ILS 9,999,999.00
 
@@ -1335,7 +1487,6 @@ commodity USD
 
     assert_noop_format(test_input);
 
-    // Also verify the entire file can be parsed and formatted
     let parsed = parse_content(content.as_bytes());
     assert!(
         parsed.is_ok(),
@@ -1345,10 +1496,8 @@ commodity USD
 
 #[test]
 fn corpus_virtual_postings() {
-    // Test virtual postings (parenthesized account names)
     let content = read_corpus_file("multi-bank-currencies.journal");
 
-    // Extract virtual posting transaction to test
     let test_input = r#"2019/01/01 set initial assets balance
     (assets:banks:israel:boi:ils)    ILS 10,000.00
 "#;
@@ -1359,7 +1508,6 @@ fn corpus_virtual_postings() {
 
     assert_format(test_input, expected);
 
-    // Also test from uk-finances.journal
     let uk_content = read_corpus_file("uk-finances.journal");
     let test_input2 = r#"2016-12-31 pension valuation
     assets:pension:aviva                   = £308.27
@@ -1373,7 +1521,6 @@ fn corpus_virtual_postings() {
 
     assert_format(test_input2, expected2);
 
-    // Verify both files can be parsed
     let parsed1 = parse_content(content.as_bytes());
     assert!(
         parsed1.is_ok(),
@@ -1386,19 +1533,14 @@ fn corpus_virtual_postings() {
 
 #[test]
 fn corpus_include_directive() {
-    // Test include directives
     let content = read_corpus_file("timelog.journal");
-
-    // The entire timelog.journal is small, test it all
     assert_noop_format(content.trim_end());
 }
 
 #[test]
 fn corpus_custom_directives() {
-    // Test custom directives (hledger-lots style)
     let content = read_corpus_file("stock-trading.journal");
 
-    // Extract custom directives to test
     let test_input = r#"#+hledger-lots avg_cost:false, check:true
 #+hledger-lots no_desc:
 
@@ -1408,7 +1550,6 @@ fn corpus_custom_directives() {
 
     assert_noop_format(test_input);
 
-    // Also verify the entire file can be parsed and formatted
     let parsed = parse_content(content.as_bytes());
     assert!(parsed.is_ok(), "Failed to parse stock-trading.journal");
 }

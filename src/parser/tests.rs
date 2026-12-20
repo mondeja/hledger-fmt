@@ -773,3 +773,57 @@ fn regression_tab_indented_entries() {
     let result = parse_content(content.as_bytes());
     assert!(result.is_ok());
 }
+
+#[test]
+fn test_entry_value_parser_stock_lot() {
+    let p = parse_entry_value(
+        "0.0 AAAA  =  2.0 AAAA  @   $1.50".as_bytes(),
+        &DecimalMarks::default(),
+    );
+
+    assert_eq!(p.amounts[0].before_decimals, "0".as_bytes().into());
+    assert_eq!(p.amounts[0].after_decimals, ".0 AAAA".as_bytes().into());
+    assert_eq!(p.separators[0], "=".as_bytes().into());
+    assert_eq!(p.amounts[1].before_decimals, "2".as_bytes().into());
+    assert_eq!(p.amounts[1].after_decimals, ".0 AAAA".as_bytes().into());
+    assert_eq!(p.separators[1], "@".as_bytes().into());
+    assert_eq!(p.amounts[2].before_decimals, "$1".as_bytes().into());
+    assert_eq!(p.amounts[2].after_decimals, ".50".as_bytes().into());
+}
+
+#[test]
+fn test_entry_value_parser_chocolate_balance() {
+    let p = parse_entry_value(
+        br#"0 "Chocolate Frogs"  =       3 "Chocolate Frogs""#,
+        &DecimalMarks::default(),
+    );
+
+    assert_eq!(p.amounts[0].before_decimals, "0".as_bytes().into());
+    assert_eq!(
+        p.amounts[0].after_decimals,
+        " \"Chocolate Frogs\"".as_bytes().into()
+    );
+    assert_eq!(p.separators[0], "=".as_bytes().into());
+    assert_eq!(p.amounts[1].before_decimals, "3".as_bytes().into());
+    assert_eq!(
+        p.amounts[1].after_decimals,
+        " \"Chocolate Frogs\"".as_bytes().into()
+    );
+    assert_eq!(p.separators[1], "".as_bytes().into());
+    assert_eq!(p.amounts[2].before_decimals, "".as_bytes().into());
+    assert_eq!(p.amounts[2].after_decimals, "".as_bytes().into());
+}
+
+#[test]
+fn test_entry_value_parser_third_part_with_extra_spaces() {
+    let p = parse_entry_value(b"1 USD  @   $1.50   ", &DecimalMarks::default());
+
+    assert_eq!(p.amounts[0].before_decimals, "1".as_bytes().into());
+    assert_eq!(p.amounts[0].after_decimals, " USD".as_bytes().into());
+    assert_eq!(p.separators[0], "@".as_bytes().into());
+    assert_eq!(p.amounts[1].before_decimals, "$1".as_bytes().into());
+    assert_eq!(p.amounts[1].after_decimals, ".50".as_bytes().into());
+    assert_eq!(p.separators[1], "".as_bytes().into());
+    assert_eq!(p.amounts[2].before_decimals, "".as_bytes().into());
+    assert_eq!(p.amounts[2].after_decimals, "".as_bytes().into());
+}

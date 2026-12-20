@@ -7,6 +7,8 @@ use crate::parser::{
     errors::SyntaxError, Directive, DirectiveNode, EntryWidths, IndentedComment, InlineComment,
     JournalSink, TransactionEntry, TransactionNode, TransactionTitle,
 };
+#[cfg(feature = "cli")]
+use crate::parser::{DecimalMarks, IncludedFiles};
 #[cfg(test)]
 use crate::parser::{JournalCstNode, JournalFile};
 
@@ -93,6 +95,8 @@ pub(crate) fn format_bytes(
         entry_spacing: opts.entry_spacing,
         unchanged: None,
         estimated_length: opts.estimated_length,
+        #[cfg(feature = "cli")]
+        included_files: None,
     };
     crate::parser::parse_into(content, &mut sink)?;
     Ok(sink.buffer)
@@ -104,10 +108,16 @@ pub(crate) fn format_bytes(
 /// While they are the same, the formatted content is compared in chunks and
 /// discarded, so formatted journals are checked without allocating their
 /// formatted content.
-#[cfg(any(test, feature = "cli"))]
-pub(crate) fn format_bytes_if_changed(
-    content: &[u8],
+///
+/// The files included by `include` directives are read to know the decimal
+/// marks that they declare, if given, and the decimal marks that the journal
+/// inherits from the journals that include it are declared before it.
+#[cfg(feature = "cli")]
+pub(crate) fn format_bytes_if_changed<'c>(
+    content: &'c [u8],
     opts: &FormatJournalOptions,
+    included_files: Option<&'c mut dyn IncludedFiles>,
+    inherited: DecimalMarks<'c>,
 ) -> Result<Option<Vec<u8>>, SyntaxError> {
     let mut sink = FormatterSink {
         buffer: Vec::with_capacity(COMPARED_CHUNK_LENGTH * 2),
@@ -117,8 +127,9 @@ pub(crate) fn format_bytes_if_changed(
             compared: 0,
         }),
         estimated_length: opts.estimated_length,
+        included_files,
     };
-    crate::parser::parse_into(content, &mut sink)?;
+    crate::parser::parse_into_with(content, &mut sink, inherited)?;
     sink.compare();
     Ok(match sink.unchanged {
         Some(Unchanged { content, compared }) if compared == content.len() => None,
@@ -142,11 +153,15 @@ struct Unchanged<'c> {
 struct FormatterSink<'c> {
     buffer: Vec<u8>,
     entry_spacing: usize,
-    /// The content while it is the same as the formatted content, if checking
-    /// it. The buffer only keeps the formatted content not compared yet.
+    /// The content while it's the same as the formatted content, if checking it.
+    /// The buffer only keeps the formatted content not compared yet.
     unchanged: Option<Unchanged<'c>>,
     /// Estimated length of the formatted content
     estimated_length: usize,
+    /// Files included by `include` directives, to read the decimal marks
+    /// that they declare
+    #[cfg(feature = "cli")]
+    included_files: Option<&'c mut dyn IncludedFiles>,
 }
 
 impl FormatterSink<'_> {
@@ -224,6 +239,14 @@ impl<'a> JournalSink<'a> for FormatterSink<'_> {
             self.entry_spacing,
         );
         self.node_written();
+    }
+
+    #[cfg(feature = "cli")]
+    #[inline]
+    fn include(&mut self, files: &'a [u8], decimal_marks: &mut DecimalMarks<'a>) {
+        if let Some(included_files) = self.included_files.as_deref_mut() {
+            included_files.include(files, decimal_marks);
+        }
     }
 }
 

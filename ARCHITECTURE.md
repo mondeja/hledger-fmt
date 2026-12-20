@@ -69,9 +69,11 @@ few thousand characters.
 - The reusable vectors of the pending group of directives or transaction
 - Byte indices for the transaction title and multi-line comments
 - The `EntryWidths` of the pending transaction
+- The `DecimalMarks` declared by the directives read
 
 The parser never allocates new strings; it only stores ranges into the original
-byte buffer.
+byte buffer, except for the commodities declared by included files, which are
+copied.
 
 ### Pipeline
 
@@ -100,8 +102,12 @@ byte buffer.
 6. `parse_entry_value` splits the value into up to three amounts and two
    separators with a phase machine (commodity before, number, commodity after,
    separator). The third amount takes the rest of the value, so unexpected
-   content is never lost. `split_value_in_before_decimals_after_decimals`
-   splits each amount by its decimals.
+   content is never lost. `split_amount_by_decimal_mark` (`src/parser/amount.rs`)
+   splits each amount by its decimal mark, known like hledger knows it: the
+   one declared by the `decimal-mark`, `commodity` and `D` directives read
+   before, including the `commodity` directives of the files included before
+   when the sink reads them and the directives inherited from the journals
+   that include it, or otherwise inferred from the separators of the number.
 
 Error handling is incremental: the parser reports the first syntax issue with
 line/column metadata (`errors::SyntaxError`), and the partially formatted
@@ -140,6 +146,24 @@ re-scans slices to compute display widths.
   handles input discovery (walking directories with the entry types of the
   directory listing), diffing, writing the formatted output as bytes and exit
   codes.
+- **Included files (`src/cli/include.rs`)** – when the parser reads an
+  `include` directive, the sink of the CLI finds the included files like
+  hledger 2.0 does: relative to the directory of the including file, expanding
+  `~`, skipping files of other formats by their prefix or extension and the
+  files that would include themselves, and matching glob patterns like the
+  Glob library of hledger (`*`, `?`, bracket expressions, `<m-n>` number
+  ranges and `**`, with its rules for names that start with a period), sorted
+  by path. Each one is parsed once per run, with a sink that only keeps the
+  decimal marks declared by its `commodity` directives and by the files that
+  it includes, which don't depend on the journal that includes it. After a
+  cycle, where hledger fails, included files are not read, instead of reading
+  the files of the cycle in all their orders.
+  Before formatting more than one journal, the CLI reads the ones that
+  include others and are not included by the others, like hledger, to know
+  the decimal marks that the included files inherit from the first journal
+  that includes them, which the parser declares before formatting them.
+  The library functions don't read included files, as they don't know the
+  path of the journal.
 - **Gitignore rules (`src/cli/gitignore.rs`, `gitignore` feature)** – while
   walking directories inside git repositories, skips the entries ignored by
   the `.gitignore` files from the root of the repository to each directory and
@@ -162,8 +186,9 @@ re-scans slices to compute display widths.
     collects the nodes into a `JournalFile` (`Vec<JournalCstNode>`), and the
     formatter tests check that formatting that tree and formatting while
     parsing give the same output.
-  - `corpus_formatting_invariants` checks that formatting the corpus files is
-    idempotent and only changes whitespace.
+  - `formatting_fuzz_corpus_is_idempotent_and_only_changes_whitespace` checks
+    that formatting the files of `fuzz/corpus` is idempotent and only changes
+    whitespace, and that formatting them while parsing gives the same output.
   - CLI tests in `src/cli/tests.rs`, and documentation tests in the `tests/`
     crate.
 - **Fuzzing (`fuzz/`)** – `fuzz_parse`, `fuzz_format`, `fuzz_roundtrip` and

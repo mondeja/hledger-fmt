@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## Unreleased - [0.4.1]
+
+### Bug fixes
+
+- Align amounts by their decimal marks as hledger reads them, following the
+  `decimal-mark`, `commodity` and `D` directives, also the ones of the
+  journals that include them, and the `commodity` directives of included
+  files.
+
 ## 2026-12-20 - [0.4.0]
 
 This release can affect how your transaction titles and its comments are formatted,
@@ -34,8 +43,6 @@ change about 7 times as fast.
   directory listing instead of querying the file system.
 - Write the formatted content to STDOUT as bytes, without converting it to a
   string first.
-- Don't validate again as UTF-8 the strings returned by `format_journal` and
-  `format_journal_with_options` in release builds.
 - Don't count the characters of transaction entries whose name and value are
   ASCII, taking their lengths instead.
 - Print diffs about 2.5 times faster, writing their lines to STDERR through a
@@ -317,6 +324,7 @@ change about 7 times as fast.
 
 First beta release
 
+[0.4.1]: https://github.com/mondeja/hledger-fmt/compare/v0.4.0...master
 [0.4.0]: https://github.com/mondeja/hledger-fmt/compare/v0.3.10...v0.4.0
 [0.3.10]: https://github.com/mondeja/hledger-fmt/compare/v0.3.9...v0.3.10
 [0.3.9]: https://github.com/mondeja/hledger-fmt/compare/v0.3.8...v0.3.9

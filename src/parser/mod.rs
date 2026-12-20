@@ -1,11 +1,14 @@
 use crate::Vec;
 
+mod amount;
 pub mod errors;
 #[cfg(test)]
 mod tests;
 use crate::format;
 
 use crate::byte_str::ByteStr;
+use amount::split_amount_by_decimal_mark;
+pub(crate) use amount::DecimalMarks;
 use errors::SyntaxError;
 
 /// A journal file
@@ -259,11 +262,17 @@ struct ParserTempData<'a> {
     first_entry_indent: u16,
     /// Maximum widths of the parts of the entries, to align them
     entry_widths: EntryWidths,
+    /// Decimal marks declared by the directives read
+    decimal_marks: DecimalMarks<'a>,
 }
 
 impl<'a> ParserTempData<'a> {
-    fn new() -> Self {
-        Self::default()
+    /// Temporary data of a journal with the decimal marks declared before it
+    fn with_decimal_marks(decimal_marks: DecimalMarks<'a>) -> Self {
+        Self {
+            decimal_marks,
+            ..Self::default()
+        }
     }
 }
 
@@ -286,6 +295,95 @@ pub(crate) trait JournalSink<'a> {
         first_entry_indent: u16,
         widths: EntryWidths,
     );
+
+    /// An `include` directive, with the path or glob pattern of the files
+    /// that it includes and the decimal marks declared before it, to which
+    /// the sink can add the ones declared by those files
+    #[inline]
+    fn include(&mut self, _files: &'a [u8], _decimal_marks: &mut DecimalMarks<'a>) {}
+
+    /// The end of the journal, with the decimal marks declared by its
+    /// directives
+    #[inline]
+    fn end(&mut self, _decimal_marks: &DecimalMarks<'a>) {}
+}
+
+/// Files included by `include` directives, which hledger reads as if their
+/// content were in the place of the directives, so the decimal marks declared
+/// by their `commodity` directives apply to the amounts after them, and the
+/// ones declared before apply to their amounts
+#[cfg(feature = "cli")]
+pub(crate) trait IncludedFiles {
+    /// Read the files that an `include` directive includes, given their path
+    /// or glob pattern and the decimal marks declared before it, declaring
+    /// the ones declared by their `commodity` directives
+    fn include(&mut self, files: &[u8], decimal_marks: &mut DecimalMarks<'_>);
+}
+
+/// Declare the decimal marks declared by the `commodity` directives of an
+/// included journal, and of the files that it includes
+#[cfg(feature = "cli")]
+pub(crate) fn declare_included_decimal_marks(
+    included: &[u8],
+    included_files: &mut dyn IncludedFiles,
+    decimal_marks: &mut DecimalMarks<'_>,
+) {
+    let mut sink = IncludedJournalSink {
+        included_files,
+        decimal_marks,
+    };
+    // like for the formatted journal, syntax errors are reported only for it
+    let _ = parse_into(included, &mut sink);
+}
+
+/// Reads only the decimal marks declared by an included journal, for the
+/// journal that includes it
+#[cfg(feature = "cli")]
+struct IncludedJournalSink<'f, 'd, 'p> {
+    included_files: &'f mut dyn IncludedFiles,
+    /// Decimal marks of the journal that includes it
+    decimal_marks: &'d mut DecimalMarks<'p>,
+}
+
+#[cfg(feature = "cli")]
+impl<'a> JournalSink<'a> for IncludedJournalSink<'_, '_, '_> {
+    #[inline]
+    fn empty_line(&mut self) {}
+
+    #[inline]
+    fn single_line_comment(&mut self, _comment: IndentedComment<'a>) {}
+
+    #[inline]
+    fn multiline_comment(&mut self, _content: ByteStr<'a>, _ended: bool) {}
+
+    #[inline]
+    fn directives_group(
+        &mut self,
+        _nodes: &mut Vec<DirectiveNode<'a>>,
+        _max_name_content_len: u16,
+    ) {
+    }
+
+    #[inline]
+    fn transaction(
+        &mut self,
+        _title: TransactionTitle<'a>,
+        _title_comment: Option<InlineComment<'a>>,
+        _entries: &mut Vec<TransactionNode<'a>>,
+        _first_entry_indent: u16,
+        _widths: EntryWidths,
+    ) {
+    }
+
+    #[inline]
+    fn include(&mut self, files: &'a [u8], decimal_marks: &mut DecimalMarks<'a>) {
+        self.included_files.include(files, decimal_marks);
+    }
+
+    #[inline]
+    fn end(&mut self, decimal_marks: &DecimalMarks<'a>) {
+        self.decimal_marks.declare_included(decimal_marks);
+    }
 }
 
 /// Store the nodes in a journal file
@@ -390,6 +488,18 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
     bytes: &'a [u8],
     sink: &mut S,
 ) -> Result<(), errors::SyntaxError> {
+    parse_into_with(bytes, sink, DecimalMarks::default())
+}
+
+/// Parse a journal content like [`parse_into`], with the decimal marks
+/// declared before it, like the ones that included files inherit from the
+/// journals that include them
+#[inline(always)]
+pub(crate) fn parse_into_with<'a, S: JournalSink<'a>>(
+    bytes: &'a [u8],
+    sink: &mut S,
+    decimal_marks: DecimalMarks<'a>,
+) -> Result<(), errors::SyntaxError> {
     #[cfg(any(test, feature = "tracing"))]
     {
         // TODO: if not using here, the `bytes` argument is propagared to all children
@@ -404,24 +514,19 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
 
     // start of the content of the current multiline comment, none outside them
     let mut multiline_comment_start: Option<usize> = None;
-    let mut data = ParserTempData::new();
+    let mut data = ParserTempData::with_decimal_marks(decimal_marks);
 
     let mut lineno = 1;
     let mut byteno = 0;
     let bytes_length = bytes.len();
     while byteno < bytes_length {
-        let newline_pos = memchr::memchr(b'\n', &bytes[byteno..]);
-
-        let line_end_including_newline = match newline_pos {
-            Some(pos) => byteno + pos + 1,
-            None => bytes_length, // last line without newline
-        };
+        let (mut line_end, line_end_including_newline) =
+            match memchr::memchr(b'\n', &bytes[byteno..]) {
+                Some(pos) => (byteno + pos, byteno + pos + 1),
+                None => (bytes_length, bytes_length), // last line without newline
+            };
         // carriage returns at the end of lines are part of the line ending
         // (CRLF) or whitespace for hledger, so they are not part of the line
-        let mut line_end = match newline_pos {
-            Some(pos) => byteno + pos,
-            None => bytes_length,
-        };
         while line_end > byteno && *unsafe { bytes.get_unchecked(line_end - 1) } == b'\r' {
             line_end -= 1;
         }
@@ -518,7 +623,7 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
         } else if let Some(name) = unsafe { maybe_start_with_directive(line) } {
             // a directive ends the current transaction
             save_transaction(&mut data, sink);
-            parse_directive(name, line, &mut data);
+            parse_directive(name, line, &mut data, sink);
         } else if line != b"comment" {
             // starts transaction
 
@@ -548,6 +653,7 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
     } else {
         save_open_block(&mut data, sink);
     }
+    sink.end(&data.decimal_marks);
 
     Ok(())
 }
@@ -588,6 +694,7 @@ fn save_open_block<'a, S: JournalSink<'a>>(data: &mut ParserTempData<'a>, sink: 
     any(test, feature = "tracing"),
     tracing::instrument(
         level = "trace",
+        skip(sink),
         fields(
             line = %format!("{:?}", crate::tracing::Utf8Slice(line)),
             name = %format!("{:?}", crate::tracing::Utf8Slice(name)),
@@ -600,7 +707,12 @@ fn save_open_block<'a, S: JournalSink<'a>>(data: &mut ParserTempData<'a>, sink: 
         )
     )
 )]
-fn parse_directive<'a>(name: &'a [u8], line: &'a [u8], data: &mut ParserTempData<'a>) {
+fn parse_directive<'a, S: JournalSink<'a>>(
+    name: &'a [u8],
+    line: &'a [u8],
+    data: &mut ParserTempData<'a>,
+    sink: &mut S,
+) {
     let name_length = name.len();
     let line_length = line.len();
     let mut start = name_length;
@@ -642,9 +754,20 @@ fn parse_directive<'a>(name: &'a [u8], line: &'a [u8], data: &mut ParserTempData
         comment = parse_inline_comment(line, line_length, comment_colno_padding, None);
     }
 
-    let name = ByteStr::from(name);
-    let content = ByteStr::from(&line[start..content_end]);
-    save_directive(name, content, comment, data);
+    let content = &line[start..content_end];
+    if name == b"include" {
+        // hledger reads the files until a `;` comment, so they can have `#`
+        let files = &line[start..];
+        let files = memchr::memchr(b';', files).map_or(files, |comment| &files[..comment]);
+        let end = files
+            .iter()
+            .rposition(|byte| !byte.is_ascii_whitespace())
+            .map_or(0, |last| last + 1);
+        sink.include(&files[..end], &mut data.decimal_marks);
+    } else {
+        data.decimal_marks.read_directive(name, content);
+    }
+    save_directive(ByteStr::from(name), ByteStr::from(content), comment, data);
 }
 
 #[cfg_attr(
@@ -788,6 +911,20 @@ fn parse_single_line_comment_or_subdirective<'a, S: JournalSink<'a>>(
                 .push(DirectiveNode::SingleLineComment(comment));
         }
     } else if is_subdirective {
+        // the `format` subdirective of a `commodity` directive declares its
+        // decimal mark
+        let last_directive = data
+            .directives_group_nodes
+            .iter()
+            .rev()
+            .find_map(|node| match node {
+                DirectiveNode::Directive(directive) => Some(&directive.name[..]),
+                _ => None,
+            });
+        if last_directive == Some(b"commodity") {
+            data.decimal_marks
+                .read_format_subdirective(&line[content_start..end]);
+        }
         data.directives_group_nodes
             .push(DirectiveNode::Subdirective(content));
     }
@@ -930,7 +1067,7 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
     let EntryValue {
         amounts,
         separators,
-    } = parse_entry_value(entry_value);
+    } = parse_entry_value(entry_value, &data.decimal_marks);
     // in ASCII, the most common case, characters are bytes, so the name and
     // the value don't need their characters counted
     let ascii = line[entry_name_start..entry_value_end].is_ascii();
@@ -1561,7 +1698,10 @@ const fn is_separator_char(c: u8) -> bool {
 
 /// Split an entry value in up to three amounts, the separators between them,
 /// and each amount in the part before its decimals and the rest.
-pub(crate) fn parse_entry_value(value: &[u8]) -> EntryValue<'_> {
+pub(crate) fn parse_entry_value<'v>(
+    value: &'v [u8],
+    decimal_marks: &DecimalMarks,
+) -> EntryValue<'v> {
     use EntryValuePhase::*;
 
     let mut amounts = [Span::default(); 3];
@@ -1667,179 +1807,12 @@ pub(crate) fn parse_entry_value(value: &[u8]) -> EntryValue<'_> {
     EntryValue {
         amounts: amounts.map(|span| {
             let (before_decimals, after_decimals) =
-                split_value_in_before_decimals_after_decimals(&value[span.start..span.end]);
+                split_amount_by_decimal_mark(&value[span.start..span.end], decimal_marks);
             EntryAmount {
                 before_decimals: ByteStr::from(before_decimals),
                 after_decimals: ByteStr::from(after_decimals),
             }
         }),
         separators: separators.map(|span| ByteStr::from(&value[span.start..span.end])),
-    }
-}
-
-#[inline(always)]
-fn split_value_in_before_decimals_after_decimals(value: &[u8]) -> (&[u8], &[u8]) {
-    // Use memchr2 for faster decimal point search (rightmost position)
-    if let Some(pos) = memchr::memrchr2(b'.', b',', value) {
-        let after = &value[pos + 1..];
-        // Fast path: check for thousands separator (3 digits after decimal)
-        // Use unsafe for faster bounds-checked access since we know the length
-        if after.len() == 3
-            && unsafe {
-                after.get_unchecked(0).is_ascii_digit()
-                    && after.get_unchecked(1).is_ascii_digit()
-                    && after.get_unchecked(2).is_ascii_digit()
-            }
-        {
-            return (value, &[]);
-        }
-        let before = &value[..pos];
-        let after = &value[pos..];
-        return (before, after);
-    }
-
-    // Find the first non-numeric character using iterator
-    let idx = value
-        .iter()
-        .position(|&c| !(c.is_ascii_digit() || c == b',' || c == b'.' || c == b'-' || c == b'+'))
-        .unwrap_or(value.len());
-
-    let (before, after) = value.split_at(idx);
-    if before.is_empty() && !after.is_empty() {
-        // SAFETY: We just checked that after is not empty
-        if unsafe { *after.get_unchecked(after.len() - 1) }.is_ascii_digit() {
-            // case $-1
-            (after, before)
-        } else {
-            // case $453534€
-            let trailing_non_digits = after
-                .iter()
-                .rev()
-                .position(|&c| c.is_ascii_digit())
-                .unwrap_or(after.len());
-            let (before, after) = value.split_at(value.len() - trailing_non_digits);
-            (before, after)
-        }
-    } else {
-        (before, after)
-    }
-}
-
-#[cfg(test)]
-mod test {
-    use super::{parse_entry_value, split_value_in_before_decimals_after_decimals};
-
-    #[test]
-    fn test_split_value_in_before_decimals_after_decimals() {
-        let (before, after) = split_value_in_before_decimals_after_decimals("1000.50€".as_bytes());
-        assert_eq!(before, b"1000");
-        assert_eq!(after, ".50€".as_bytes());
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"2000,75 USD");
-        assert_eq!(before, b"2000");
-        assert_eq!(after, b",75 USD");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"3000 JPY");
-        assert_eq!(before, b"3000");
-        assert_eq!(after, b" JPY");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"4000");
-        assert_eq!(before, b"4000");
-        assert_eq!(after, b"");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"4000.");
-        assert_eq!(before, b"4000");
-        assert_eq!(after, b".");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"5,000");
-        assert_eq!(before, b"5,000");
-        assert_eq!(after, b"");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals("$-1".as_bytes());
-        assert_eq!(before, "$-1".as_bytes());
-        assert_eq!(after, b"");
-
-        let (before, after) =
-            split_value_in_before_decimals_after_decimals("$-100000000000,000000000".as_bytes());
-        assert_eq!(before, "$-100000000000".as_bytes());
-        assert_eq!(after, b",000000000");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals("100€".as_bytes());
-        assert_eq!(before, b"100");
-        assert_eq!(after, "€".as_bytes());
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"0 gold");
-        assert_eq!(before, b"0");
-        assert_eq!(after, b" gold");
-
-        let (before, after) =
-            split_value_in_before_decimals_after_decimals(b"0 \"Chocolate Frogs\"");
-        assert_eq!(before, b"0");
-        assert_eq!(after, b" \"Chocolate Frogs\"");
-
-        let (before, after) =
-            split_value_in_before_decimals_after_decimals("$56424324€".as_bytes());
-        assert_eq!(before, "$56424324".as_bytes());
-        assert_eq!(after, "€".as_bytes());
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"-10 gold");
-        assert_eq!(before, b"-10");
-        assert_eq!(after, b" gold");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"2.0 AAAA");
-        assert_eq!(before, b"2");
-        assert_eq!(after, b".0 AAAA");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals("$1.50".as_bytes());
-        assert_eq!(before, "$1".as_bytes());
-        assert_eq!(after, b".50");
-    }
-
-    #[test]
-    fn test_entry_value_parser_stock_lot() {
-        let p = parse_entry_value("0.0 AAAA  =  2.0 AAAA  @   $1.50".as_bytes());
-
-        assert_eq!(p.amounts[0].before_decimals, "0".as_bytes().into());
-        assert_eq!(p.amounts[0].after_decimals, ".0 AAAA".as_bytes().into());
-        assert_eq!(p.separators[0], "=".as_bytes().into());
-        assert_eq!(p.amounts[1].before_decimals, "2".as_bytes().into());
-        assert_eq!(p.amounts[1].after_decimals, ".0 AAAA".as_bytes().into());
-        assert_eq!(p.separators[1], "@".as_bytes().into());
-        assert_eq!(p.amounts[2].before_decimals, "$1".as_bytes().into());
-        assert_eq!(p.amounts[2].after_decimals, ".50".as_bytes().into());
-    }
-
-    #[test]
-    fn test_entry_value_parser_chocolate_balance() {
-        let p = parse_entry_value(br#"0 "Chocolate Frogs"  =       3 "Chocolate Frogs""#);
-
-        assert_eq!(p.amounts[0].before_decimals, "0".as_bytes().into());
-        assert_eq!(
-            p.amounts[0].after_decimals,
-            " \"Chocolate Frogs\"".as_bytes().into()
-        );
-        assert_eq!(p.separators[0], "=".as_bytes().into());
-        assert_eq!(p.amounts[1].before_decimals, "3".as_bytes().into());
-        assert_eq!(
-            p.amounts[1].after_decimals,
-            " \"Chocolate Frogs\"".as_bytes().into()
-        );
-        assert_eq!(p.separators[1], "".as_bytes().into());
-        assert_eq!(p.amounts[2].before_decimals, "".as_bytes().into());
-        assert_eq!(p.amounts[2].after_decimals, "".as_bytes().into());
-    }
-
-    #[test]
-    fn test_entry_value_parser_third_part_with_extra_spaces() {
-        let p = parse_entry_value(b"1 USD  @   $1.50   ");
-
-        assert_eq!(p.amounts[0].before_decimals, "1".as_bytes().into());
-        assert_eq!(p.amounts[0].after_decimals, " USD".as_bytes().into());
-        assert_eq!(p.separators[0], "@".as_bytes().into());
-        assert_eq!(p.amounts[1].before_decimals, "$1".as_bytes().into());
-        assert_eq!(p.amounts[1].after_decimals, ".50".as_bytes().into());
-        assert_eq!(p.separators[1], "".as_bytes().into());
-        assert_eq!(p.amounts[2].before_decimals, "".as_bytes().into());
-        assert_eq!(p.amounts[2].after_decimals, "".as_bytes().into());
     }
 }
