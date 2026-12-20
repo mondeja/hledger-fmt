@@ -269,16 +269,13 @@ struct Entry<'p> {
 
 /// A pattern of a `.gitignore` file
 ///
-/// Like git does, the start of the pattern without wildcards is compared
-/// with the start of the path before matching the rest of the pattern, as a
-/// pattern on its own, with the rest of the path. So in `a**/b` the `**` is
-/// at the start of a pattern and matches any number of directories, like in
-/// `**/b`, while by gitignore(5) it would be like `*` as there is no slash
-/// before it.
+/// Like gitignore(5) describes and git 2.52 and later do, in `a**/b` the
+/// `**` is like `*`, as there is no slash before it. Older versions of git
+/// compared the start of the pattern without wildcards apart, so the `**`
+/// was at the start of the rest of the pattern, matching any number of
+/// directories like in `**/b`.
 struct Pattern {
-    /// Start of the pattern without wildcards nor backslashes
-    prefix: Vec<u8>,
-    /// Parts between slashes of the rest of the pattern
+    /// Parts of the pattern between slashes
     segments: Vec<Segment>,
     /// If it starts with `!`, re-including what previous patterns exclude
     negated: bool,
@@ -397,17 +394,8 @@ impl Pattern {
         } else {
             glob.strip_prefix(b"/").unwrap_or(glob)
         };
-        let prefix_length = glob
-            .iter()
-            .position(|byte| matches!(byte, b'*' | b'?' | b'[' | b'\\'))
-            .unwrap_or(glob.len());
         Some(Self {
-            prefix: glob[..prefix_length].to_vec(),
-            segments: if prefix_length == glob.len() {
-                Vec::new()
-            } else {
-                parse_segments(&glob[prefix_length..])?
-            },
+            segments: parse_segments(glob)?,
             negated,
             dir_only,
             basename,
@@ -424,22 +412,7 @@ impl Pattern {
         } else {
             entry.path
         };
-        let prefix = &self.prefix[..];
-        let starts_with_prefix = text.len() >= prefix.len()
-            && if ignore_case {
-                text[..prefix.len()].eq_ignore_ascii_case(prefix)
-            } else {
-                text[..prefix.len()] == *prefix
-            };
-        if !starts_with_prefix {
-            return false;
-        }
-        let rest = &text[prefix.len()..];
-        if self.segments.is_empty() {
-            rest.is_empty()
-        } else {
-            matches_segments(&self.segments, Some(rest), ignore_case)
-        }
+        matches_segments(&self.segments, Some(text), ignore_case)
     }
 }
 
@@ -818,10 +791,11 @@ mod tests {
             ("x/**/a.journal", "x/a.journal", false, true),
             ("x/**/a.journal", "x/y/z/a.journal", false, true),
             ("x/**/a.journal", "y/a.journal", false, false),
-            // after the start without wildcards, `**` is at the start
+            // `**` after other characters is like `*`, since git 2.52
             ("a**/b.journal", "a/b.journal", false, true),
             ("a**/b.journal", "ax/b.journal", false, true),
-            ("a**/b.journal", "ab.journal", false, true),
+            ("a**/b.journal", "ab.journal", false, false),
+            ("a**/b.journal", "a/x/b.journal", false, false),
             // directories only
             ("x/", "x", true, true),
             ("x/", "x", false, false),
@@ -908,27 +882,40 @@ mod tests {
     fn parse_lines() {
         let patterns =
             parse_patterns(b"\xEF\xBB\xBF# comment\n\n!/a/b/\r\nc   \nd\\ \n e\n\\#f\n[g\n");
-        let summary: Vec<_> = patterns
+        let flags: Vec<_> = patterns
             .iter()
-            .map(|pattern| {
-                (
-                    String::from_utf8_lossy(&pattern.prefix).into_owned(),
-                    pattern.negated,
-                    pattern.dir_only,
-                    pattern.basename,
-                )
-            })
+            .map(|pattern| (pattern.negated, pattern.dir_only, pattern.basename))
             .collect();
         assert_eq!(
-            summary,
+            flags,
             [
-                ("a/b".to_string(), true, true, false),
-                ("c".to_string(), false, false, true),
-                ("d".to_string(), false, false, true),
-                (" e".to_string(), false, false, true),
-                ("".to_string(), false, false, true),
+                (true, true, false),
+                (false, false, true),
+                (false, false, true),
+                (false, false, true),
+                (false, false, true),
             ]
         );
+        // what each pattern matches, a directory and file names
+        let entry = |path: &'static str, is_dir| Entry {
+            path: path.as_bytes(),
+            name: path.rsplit('/').next().unwrap().as_bytes(),
+            is_dir,
+        };
+        let entries = [
+            entry("a/b", true),
+            entry("c", false),
+            entry("d ", false),
+            entry(" e", false),
+            entry("#f", false),
+        ];
+        for (pattern, entry) in patterns.iter().zip(&entries) {
+            assert!(
+                pattern.matches(entry, false),
+                "{:?}",
+                String::from_utf8_lossy(entry.path)
+            );
+        }
     }
 
     #[test]

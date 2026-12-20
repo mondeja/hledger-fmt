@@ -583,6 +583,8 @@ mod gitignore {
             ignore_case: Option<bool>,
             /// Directory walked, relative to the root of the repository
             walk: &'static str,
+            /// Version of git, major and minor, from which it behaves like this
+            since_git: (u32, u32),
         }
 
         /// Case with the content of the `.gitignore` file of the root
@@ -593,6 +595,7 @@ mod gitignore {
                 exclude: "",
                 ignore_case: None,
                 walk: "",
+                since_git: (0, 0),
             }
         }
 
@@ -615,6 +618,13 @@ mod gitignore {
             const fn walk(self, walk: &'static str) -> Self {
                 Self { walk, ..self }
             }
+
+            const fn since_git(self, major: u32, minor: u32) -> Self {
+                Self {
+                    since_git: (major, minor),
+                    ..self
+                }
+            }
         }
 
         const CASES: &[Case] = &[
@@ -632,7 +642,8 @@ mod gitignore {
             gitignore("dir/**\n"),
             gitignore("dir/**/f.hledger\n"),
             gitignore("a**/h.journal\n"),
-            gitignore("a**/*.journal\n"),
+            // older versions matched `**` after other characters like `**/`
+            gitignore("a**/*.journal\n").since_git(2, 52),
             // negations
             gitignore("*.journal\n!a.journal\n"),
             gitignore("*\n!*/\n!*.hledger\n"),
@@ -665,11 +676,16 @@ mod gitignore {
             gitignore("*.hledger\n").walk("dir/sub"),
         ];
 
-        /// If git is installed, which is required in CI, where the test fails
-        /// without it, otherwise it is skipped with a warning
-        fn git_is_installed() -> bool {
-            if Command::new("git").arg("--version").output().is_ok() {
-                return true;
+        /// Major and minor version of git, if it is installed, which is
+        /// required in CI, where the test fails without it, otherwise it is
+        /// skipped with a warning
+        fn git_version() -> Option<(u32, u32)> {
+            if let Ok(output) = Command::new("git").arg("--version").output() {
+                // like `git version 2.53.0` or `git version 2.53.0.windows.1`
+                let output = String::from_utf8_lossy(&output.stdout);
+                let version = output.split_whitespace().nth(2).unwrap_or_default();
+                let mut numbers = version.split('.').map(|number| number.parse().unwrap_or(0));
+                return Some((numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)));
             }
             let ci = std::env::var("CI").is_ok_and(|ci| !ci.is_empty() && ci != "false");
             assert!(!ci, "git is required to run the tests in CI");
@@ -678,7 +694,7 @@ mod gitignore {
                 std::io::stderr(),
                 "warning: git is not installed, skipping the comparison of .gitignore rules with git"
             );
-            false
+            None
         }
 
         /// Run git in a directory, without the system and global configurations
@@ -768,11 +784,20 @@ mod gitignore {
 
         #[test]
         fn gitignore_skips_like_git() {
-            if !git_is_installed() {
+            let Some(version) = git_version() else {
                 return;
+            };
+            let (cases, newer_git_cases): (Vec<_>, Vec<_>) =
+                CASES.iter().partition(|case| case.since_git <= version);
+            if !newer_git_cases.is_empty() {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "warning: skipping {} cases of .gitignore rules that need a newer version of git",
+                    newer_git_cases.len()
+                );
             }
-            let differences: Vec<String> = CASES
-                .iter()
+            let differences: Vec<String> = cases
+                .into_iter()
                 .filter_map(|case| {
                     let (git_journals, journals) = not_ignored(case);
                     (git_journals != journals).then(|| {
