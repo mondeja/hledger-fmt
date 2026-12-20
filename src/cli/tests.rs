@@ -162,6 +162,129 @@ fn no_diff_prints_formatted_content() {
     );
 }
 
+/// `--no-diff` prints the journals that are formatted already as they
+/// are, and exits with code 0
+#[test]
+fn no_diff_prints_formatted_journals() {
+    let content = "2015-10-16 food\n  expenses:food  $10\n";
+    let output = init_cmd(&tempdir())
+        .args(["--no-diff", "-"])
+        .write_stdin(content)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), content);
+}
+
+/// All the files and directories passed are formatted
+#[test]
+fn formats_all_files_and_directories_passed() {
+    let dir = tempdir();
+    for subdir in ["a", "b"] {
+        std::fs::create_dir(dir.path().join(subdir)).unwrap();
+    }
+    let files = ["a/a.journal", "b/b.journal", "c.journal"];
+    for file in files {
+        std::fs::write(
+            dir.path().join(file),
+            "2015-10-16 food\n  expenses:food     $10\n",
+        )
+        .unwrap();
+    }
+
+    let output = init_cmd(&dir)
+        .args(["--fix", "a", "b", "c.journal"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    for file in files {
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(file)).unwrap(),
+            "2015-10-16 food\n  expenses:food  $10\n",
+            "{file}"
+        );
+    }
+}
+
+/// STDIN is not formatted with files
+#[test]
+fn stdin_and_files_at_the_same_time() {
+    let dir = tempdir();
+    std::fs::write(
+        dir.path().join("test.journal"),
+        "2015-10-16 food\n  expenses:food     $10\n",
+    )
+    .unwrap();
+
+    let output = init_cmd(&dir)
+        .args(["-", "test.journal"])
+        .write_stdin("2015-10-16 food\n  expenses:food     $10\n")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Cannot read from STDIN and pass files at the same time.\n"
+    );
+}
+
+/// Empty STDIN is an empty journal, which is formatted already
+#[test]
+fn empty_stdin() {
+    let output = init_cmd(&tempdir())
+        .args(["--no-diff", "-"])
+        .write_stdin("")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+}
+
+/// `--fix` prints formatted STDIN, which has no file to write
+#[test]
+fn fix_stdin() {
+    let output = init_cmd(&tempdir())
+        .args(["--fix", "-"])
+        .write_stdin("2015-10-16 food\n  expenses:food     $10\n")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "2015-10-16 food\n  expenses:food  $10\n"
+    );
+}
+
+/// Files that `--fix` can't write exit with code 1, even with
+/// `--exit-zero-on-changes`
+#[test]
+fn fix_files_that_cant_be_written() {
+    let dir = tempdir();
+    let file = dir.path().join("test.journal");
+    std::fs::write(&file, "2015-10-16 food\n  expenses:food     $10\n").unwrap();
+    let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&file, permissions).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&file).is_ok() {
+        // users like root can write read-only files
+        return;
+    }
+
+    let output = init_cmd(&dir)
+        .args(["--fix", "--exit-zero-on-changes"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("Error writing file "), "{stderr}");
+}
+
 /// Transactions whose amounts are aligned by their decimal marks, which
 /// depend on the `commodity` directives of the files included before them
 const TRANSACTION_WITH_DECIMAL_MARKS: &str = "
@@ -564,6 +687,31 @@ fn diff_of_last_line_without_newline() {
         concat!(
             "  2015-10-16 food\n",
             "-   expenses:food     $10\n",
+            "+   expenses:food  $10\n",
+        )
+    );
+}
+
+/// The last line of a journal that ends with a carriage return without
+/// newline ends with a newline in diffs, to not print the next line over it
+#[test]
+fn diff_of_last_line_with_carriage_return_without_newline() {
+    let dir = tempdir();
+    std::fs::write(
+        dir.path().join("test.journal"),
+        "2015-10-16 food\n  expenses:food     $10\r",
+    )
+    .unwrap();
+    let output = init_cmd(&dir)
+        .arg("--exit-zero-on-changes")
+        .env_remove("CLICOLOR_FORCE")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        concat!(
+            "  2015-10-16 food\n",
+            "-   expenses:food     $10\r\n",
             "+   expenses:food  $10\n",
         )
     );

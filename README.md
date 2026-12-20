@@ -95,7 +95,7 @@ _settings.json_:
       "formatter": {
         "external": {
           "command": "hledger-fmt",
-          "arguments": ["--no-diff", "--exit-zero-on-changes"]
+          "arguments": ["-", "--no-diff", "--exit-zero-on-changes"]
         }
       }
     }
