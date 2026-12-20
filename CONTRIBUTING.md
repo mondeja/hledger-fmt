@@ -6,6 +6,9 @@
 cargo build && cargo test
 ```
 
+With the default features, the tests also check the help of the CLI in the
+README, and update it when it is outdated.
+
 To also run the tests of all the features, like in CI:
 
 ```sh
