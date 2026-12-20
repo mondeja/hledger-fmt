@@ -801,6 +801,66 @@ fn entry_comments_aligned_after_long_titles_by_characters() {
     );
 }
 
+#[test]
+fn amounts_with_spaces_as_digit_group_marks() {
+    // hledger reads spaces between digits as digit group marks, so the
+    // amounts are kept together
+    assert_format(
+        "2025-01-01 groups
+    a  1 000,25 EUR
+    b  -1 000 EUR
+    c  1 000 000,50 EUR
+    d  EUR 1 000,25
+    e  10,50 EUR
+    f
+
+2025-01-02 cost and assertion
+    a  2 000 USD @ 1 000,50 EUR = 2 000 USD
+    b
+",
+        "2025-01-01 groups
+    a      1 000,25 EUR
+    b     -1 000 EUR
+    c  1 000 000,50 EUR
+    d  EUR 1 000,25
+    e         10,50 EUR
+    f
+
+2025-01-02 cost and assertion
+    a  2 000 USD  @  1 000,50 EUR  =  2 000 USD
+    b
+",
+    );
+}
+
+#[test]
+fn byte_order_mark_at_the_start() {
+    // hledger ignores the byte order mark, so the directive of the first line
+    // is read, but formatting keeps the mark
+    assert_raw_format(
+        "\u{feff}commodity   1,000. JPY
+
+2025-01-01 x
+    a  9,999 JPY
+    b  100.50 EUR
+    c
+",
+        "\u{feff}commodity 1,000. JPY
+
+2025-01-01 x
+    a  9,999 JPY
+    b    100.50 EUR
+    c
+",
+    );
+    assert_raw_format("\u{feff}", "\u{feff}");
+    assert_raw_format("\u{feff}\n", "\u{feff}\n");
+    assert_raw_format(
+        "\u{feff}; comment\n2025-01-01   x\n",
+        "\u{feff}; comment\n2025-01-01 x\n",
+    );
+}
+
 // https://github.com/mondeja/hledger-fmt/issues/79
 #[test]
 fn decimal_marks_declared_by_commodity_directives() {

@@ -197,6 +197,12 @@ impl FormatterSink<'_> {
 
 impl<'a> JournalSink<'a> for FormatterSink<'_> {
     #[inline]
+    fn byte_order_mark(&mut self) {
+        self.buffer
+            .extend_from_slice(crate::parser::BYTE_ORDER_MARK);
+    }
+
+    #[inline]
     fn empty_line(&mut self) {
         self.buffer.push(b'\n');
         self.node_written();
@@ -263,6 +269,9 @@ fn format_nodes(nodes: &JournalFile, buffer: &mut Vec<u8>, entry_spacing: usize)
         match node {
             JournalCstNode::SingleLineComment(comment) => {
                 format_single_line_comment(buffer, comment);
+            }
+            JournalCstNode::ByteOrderMark => {
+                buffer.extend_from_slice(crate::parser::BYTE_ORDER_MARK);
             }
             JournalCstNode::EmptyLine => {
                 buffer.push(b'\n');

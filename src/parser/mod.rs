@@ -19,6 +19,9 @@ pub type JournalFile<'a> = Vec<JournalCstNode<'a>>;
 #[cfg(test)]
 #[cfg_attr(any(test, feature = "tracing"), derive(Debug, PartialEq))]
 pub enum JournalCstNode<'a> {
+    /// The byte order mark of UTF-8 at the start of the journal
+    ByteOrderMark,
+
     /// An empty line
     EmptyLine,
 
@@ -290,6 +293,10 @@ impl<'a> ParserTempData<'a> {
 /// which can take them or only read them. The parser empties them after, to
 /// reuse them for the next group of directives or transaction.
 pub(crate) trait JournalSink<'a> {
+    /// The byte order mark of UTF-8 at the start of the journal, which
+    /// hledger ignores
+    #[inline]
+    fn byte_order_mark(&mut self) {}
     fn empty_line(&mut self);
     fn single_line_comment(&mut self, comment: IndentedComment<'a>);
     fn multiline_comment(&mut self, content: ByteStr<'a>, ended: bool);
@@ -396,6 +403,11 @@ impl<'a> JournalSink<'a> for IncludedJournalSink<'_, '_, '_> {
 /// Store the nodes in a journal file
 #[cfg(test)]
 impl<'a> JournalSink<'a> for JournalFile<'a> {
+    #[inline]
+    fn byte_order_mark(&mut self) {
+        self.push(JournalCstNode::ByteOrderMark);
+    }
+
     #[inline]
     fn empty_line(&mut self) {
         self.push(JournalCstNode::EmptyLine);
@@ -525,6 +537,12 @@ pub(crate) fn parse_into_with<'a, S: JournalSink<'a>>(
 
     let mut lineno = 1;
     let mut byteno = 0;
+    // like hledger, a byte order mark at the start is not part of the first
+    // line, but the sink keeps it
+    if bytes.starts_with(BYTE_ORDER_MARK) {
+        sink.byte_order_mark();
+        byteno = BYTE_ORDER_MARK.len();
+    }
     let bytes_length = bytes.len();
     while byteno < bytes_length {
         let (mut line_end, line_end_including_newline) =
@@ -1176,6 +1194,9 @@ fn save_transaction<'a, S: JournalSink<'a>>(data: &mut ParserTempData<'a>, sink:
     data.first_entry_indent = 0;
 }
 
+/// Byte order mark of UTF-8
+pub(crate) const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
+
 #[inline(always)]
 const fn is_directive_delimiter(byte: u8) -> bool {
     byte == b' ' || byte == b'\t'
@@ -1692,7 +1713,13 @@ pub(crate) fn parse_entry_value<'v>(
                 }
             }
             Number => {
-                if is_number_char(c) {
+                if is_number_char(c)
+                    // a space between digits is a digit group mark, like for
+                    // hledger, as in `1 000,00`
+                    || (c == b' '
+                        && value[i - 1].is_ascii_digit()
+                        && value.get(i + 1).is_some_and(u8::is_ascii_digit))
+                {
                     amounts[n].extend_to(i);
                 } else if c.is_ascii_whitespace() {
                     phase = CommodityAfter;

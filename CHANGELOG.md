@@ -8,6 +8,11 @@
   `decimal-mark`, `commodity` and `D` directives, also the ones of the
   journals that include them, and the `commodity` directives of included
   files.
+- Keep together the amounts with spaces between their digits, like
+  `1 000,25 EUR`, which hledger reads as digit group marks, instead of adding
+  spaces inside them.
+- Read the directive of the first line of journals that start with a byte
+  order mark, which hledger ignores, keeping the mark.
 
 ### Enhancements
 
