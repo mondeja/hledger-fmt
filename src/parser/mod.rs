@@ -173,6 +173,8 @@ pub struct TransactionEntry<'a> {
     /// Cached character counts of the parts before and after the decimals of
     /// each amount, kept together here to avoid padding inside the amounts
     pub(crate) amounts_chars_counts: [(u16, u16); 3],
+    /// If the name and the value are ASCII, so their characters are bytes
+    pub(crate) ascii: bool,
 }
 
 /// An amount of a transaction entry value, split by its decimals to align them
@@ -256,8 +258,6 @@ struct ParserTempData<'a> {
     transaction_title_comment: Option<InlineComment<'a>>,
     /// Transaction entries
     transaction_entries: Vec<TransactionNode<'a>>,
-    /// If the current transaction has entries, not counting comments
-    transaction_has_entries: bool,
     /// Indent of the first transaction entry (u16 max: 65,535 - more than sufficient)
     first_entry_indent: u16,
     /// Maximum widths of the parts of the entries, to align them
@@ -267,6 +267,13 @@ struct ParserTempData<'a> {
 }
 
 impl<'a> ParserTempData<'a> {
+    /// If the current transaction has entries, not counting comments, as the
+    /// names of the entries have characters
+    #[inline(always)]
+    fn transaction_has_entries(&self) -> bool {
+        self.entry_widths.name > 0
+    }
+
     /// Temporary data of a journal with the decimal marks declared before it
     fn with_decimal_marks(decimal_marks: DecimalMarks<'a>) -> Self {
         Self {
@@ -568,11 +575,11 @@ pub(crate) fn parse_into_with<'a, S: JournalSink<'a>>(
         let first_byte = unsafe { *line.get_unchecked(0) };
         if first_byte.is_ascii_whitespace() {
             let line_length = line.len();
-            let last_byte = unsafe { *line.get_unchecked(line_length - 1) };
             let all_whitespace = if line_length < 2 {
                 // Single character line that is whitespace
                 true
             } else {
+                let last_byte = unsafe { *line.get_unchecked(line_length - 1) };
                 last_byte.is_ascii_whitespace()
                     && unsafe { line.get_unchecked(1..line_length - 1) }
                         .iter()
@@ -602,12 +609,9 @@ pub(crate) fn parse_into_with<'a, S: JournalSink<'a>>(
                 .entered();
             }
             // single line comment
-            let prefix = CommentPrefix::from_byte(first_byte);
-
-            let content = ByteStr::from(&line[1..]);
             let comment = IndentedComment {
-                content,
-                prefix,
+                content: ByteStr::from(&line[1..]),
+                prefix: CommentPrefix::from_byte(first_byte),
                 indent: 0,
             };
 
@@ -713,31 +717,21 @@ fn parse_directive<'a, S: JournalSink<'a>>(
     data: &mut ParserTempData<'a>,
     sink: &mut S,
 ) {
-    let name_length = name.len();
     let line_length = line.len();
-    let mut start = name_length;
-    if start < line_length && is_directive_delimiter(line[start]) {
-        while start < line_length && is_directive_delimiter(line[start]) {
-            start += 1;
-        }
+    let mut start = name.len();
+    while start < line_length && is_directive_delimiter(line[start]) {
+        start += 1;
     }
     let mut end = start;
-
-    let mut comment_colno_padding = 1;
-    let mut there_is_coment = false;
-
+    // characters of the content, counted while looking for its end, without
+    // the continuation bytes of UTF-8
+    let mut content_chars_count = 0;
     while end < line_length {
         let c = line[end];
-        if c == b'\t' {
-            end += 1;
-            continue;
-        }
-
         if c == b'#' || c == b';' {
-            comment_colno_padding = end - 1;
-            there_is_coment = true;
             break;
         }
+        content_chars_count += usize::from(c & 0b1100_0000 != 0b1000_0000);
         end += 1;
     }
 
@@ -746,13 +740,14 @@ fn parse_directive<'a, S: JournalSink<'a>>(
     // trim whitespace at the end of content
     while content_end > start && line[content_end - 1].is_ascii_whitespace() {
         content_end -= 1;
+        content_chars_count -= 1;
     }
 
-    let mut comment = None;
-    if there_is_coment {
-        // it should be a comment
-        comment = parse_inline_comment(line, line_length, comment_colno_padding, None);
-    }
+    // the content ends at the prefix of a comment, if there is one
+    let comment = line.get(end).map(|&prefix| InlineComment {
+        content: ByteStr::from(&line[end + 1..]),
+        prefix: CommentPrefix::from_byte(prefix),
+    });
 
     let content = &line[start..content_end];
     if name == b"include" {
@@ -767,7 +762,13 @@ fn parse_directive<'a, S: JournalSink<'a>>(
     } else {
         data.decimal_marks.read_directive(name, content);
     }
-    save_directive(ByteStr::from(name), ByteStr::from(content), comment, data);
+    save_directive(
+        ByteStr::from(name),
+        ByteStr::from(content),
+        content_chars_count,
+        comment,
+        data,
+    );
 }
 
 #[cfg_attr(
@@ -786,11 +787,11 @@ fn parse_directive<'a, S: JournalSink<'a>>(
 fn save_directive<'a>(
     name: ByteStr<'a>,
     content: ByteStr<'a>,
+    content_len: usize,
     comment: Option<InlineComment<'a>>,
     data: &mut ParserTempData<'a>,
 ) {
-    let content_len = content.chars_count();
-    let name_length = name.chars_count();
+    let name_length = name.len();
     data.directives_group_nodes
         .push(DirectiveNode::Directive(Directive {
             name,
@@ -802,39 +803,6 @@ fn save_directive<'a>(
     data.directives_group_max_name_content_len = data
         .directives_group_max_name_content_len
         .max((content_len + name_length) as u16);
-}
-
-#[cfg_attr(
-    any(test, feature = "tracing"),
-    tracing::instrument(
-        level = "trace",
-        fields(
-            line = %format!("{:?}", crate::tracing::Utf8Slice(line)),
-        )
-    )
-)]
-#[inline]
-fn parse_inline_comment<'a>(
-    line: &'a [u8],
-    line_length: usize,
-    colno_padding: usize,
-    from_comment_prefix: Option<CommentPrefix>,
-) -> Option<InlineComment<'a>> {
-    let (content_bytes, prefix) = if let Some(comment_prefix) = from_comment_prefix {
-        (&line[colno_padding..line_length], comment_prefix)
-    } else {
-        // Use memchr2 to efficiently find comment markers
-        let search_slice = &line[colno_padding..line_length];
-        let pos = memchr::memchr2(b'#', b';', search_slice)?;
-        let comment_prefix = CommentPrefix::from_byte(search_slice[pos]);
-        let start = colno_padding + pos + 1;
-        (&line[start..line_length], comment_prefix)
-    };
-
-    Some(InlineComment {
-        content: ByteStr::from(content_bytes),
-        prefix,
-    })
 }
 
 #[cfg_attr(
@@ -858,25 +826,19 @@ fn parse_single_line_comment_or_subdirective<'a, S: JournalSink<'a>>(
     data: &mut ParserTempData<'a>,
     sink: &mut S,
 ) -> Result<(), SyntaxError> {
-    let mut is_subdirective = false;
     let mut comment_prefix = None;
     let mut end = 0;
-    let line_length = line.len();
-
-    while end < line_length {
+    // the caller guarantees that the line is not whitespace only, so it has
+    // a comment or something else, which is a subdirective
+    while end < line.len() {
         let c = line[end];
-        if c == b'#' {
-            comment_prefix = Some(CommentPrefix::Hash);
-            end += 1;
-            break;
-        } else if c == b';' {
-            comment_prefix = Some(CommentPrefix::Semicolon);
+        if c == b'#' || c == b';' {
+            comment_prefix = Some(CommentPrefix::from_byte(c));
             end += 1;
             break;
         } else if !c.is_ascii_whitespace() {
-            // if we're inside a directives group, is a subdirective
+            // inside a directives group, it is a subdirective
             if !data.directives_group_nodes.is_empty() {
-                is_subdirective = true;
                 break;
             }
 
@@ -892,9 +854,8 @@ fn parse_single_line_comment_or_subdirective<'a, S: JournalSink<'a>>(
     }
 
     let content_start = end;
-    let end = line_length;
-
-    let content = ByteStr::from(&line[content_start..end]);
+    let content = ByteStr::from(&line[content_start..]);
+    // outside transactions, which the caller guarantees
     if let Some(prefix) = comment_prefix {
         let comment = IndentedComment {
             content,
@@ -903,14 +864,11 @@ fn parse_single_line_comment_or_subdirective<'a, S: JournalSink<'a>>(
         };
         if data.directives_group_nodes.is_empty() {
             sink.single_line_comment(comment);
-        } else if data.transaction_title.is_some() {
-            data.transaction_entries
-                .push(TransactionNode::SingleLineComment(comment));
         } else {
             data.directives_group_nodes
                 .push(DirectiveNode::SingleLineComment(comment));
         }
-    } else if is_subdirective {
+    } else {
         // the `format` subdirective of a `commodity` directive declares its
         // decimal mark
         let last_directive = data
@@ -923,7 +881,7 @@ fn parse_single_line_comment_or_subdirective<'a, S: JournalSink<'a>>(
             });
         if last_directive == Some(b"commodity") {
             data.decimal_marks
-                .read_format_subdirective(&line[content_start..end]);
+                .read_format_subdirective(&line[content_start..]);
         }
         data.directives_group_nodes
             .push(DirectiveNode::Subdirective(content));
@@ -969,7 +927,7 @@ fn save_directives_group_nodes<'a, S: JournalSink<'a>>(
             line = %format!("{:?}", crate::tracing::Utf8Slice(line)),
             data = %{
                 let first_entry_indent = data.first_entry_indent;
-                let transaction_has_entries = data.transaction_has_entries;
+                let transaction_has_entries = data.transaction_has_entries();
                 let entries_count = data.transaction_entries.len();
                 format!(
                     "[first_entry_indent={first_entry_indent} \
@@ -1042,21 +1000,20 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
     let entry_name = ByteStr::from(&line[entry_name_start..entry_name_end]);
 
     // the first entry sets the indent of all, even after comments
-    if !data.transaction_has_entries || data.first_entry_indent == 0 {
+    if !data.transaction_has_entries() || data.first_entry_indent == 0 {
         data.first_entry_indent = indent as u16;
     }
     // the value ends at a comment or at the end of the line
-    let mut comment = None;
-    let entry_value_end = match memchr::memchr2(b';', b'#', &line[end..]) {
+    let (entry_value_end, comment) = match memchr::memchr2(b';', b'#', &line[end..]) {
         Some(pos) => {
             let prefix_pos = end + pos;
-            comment = Some(InlineComment {
+            let comment = InlineComment {
                 content: ByteStr::from(&line[prefix_pos + 1..]),
                 prefix: CommentPrefix::from_byte(line[prefix_pos]),
-            });
-            prefix_pos
+            };
+            (prefix_pos, Some(comment))
         }
-        None => line_length,
+        None => (line_length, None),
     };
     let mut entry_value_start = end;
     while entry_value_start < entry_value_end && line[entry_value_start].is_ascii_whitespace() {
@@ -1068,8 +1025,6 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
         amounts,
         separators,
     } = parse_entry_value(entry_value, &data.decimal_marks);
-    // in ASCII, the most common case, characters are bytes, so the name and
-    // the value don't need their characters counted
     let ascii = line[entry_name_start..entry_value_end].is_ascii();
     let entry = TransactionEntry {
         name_chars_count: if ascii {
@@ -1082,10 +1037,10 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
         amounts,
         separators,
         comment,
+        ascii,
     };
 
     data.entry_widths.update(&entry);
-    data.transaction_has_entries = true;
     data.transaction_entries
         .push(TransactionNode::TransactionEntry(entry));
 }
@@ -1218,7 +1173,6 @@ fn save_transaction<'a, S: JournalSink<'a>>(data: &mut ParserTempData<'a>, sink:
         core::mem::take(&mut data.entry_widths),
     );
     data.transaction_entries.clear();
-    data.transaction_has_entries = false;
     data.first_entry_indent = 0;
 }
 

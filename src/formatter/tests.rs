@@ -789,6 +789,21 @@ fn transaction_title_normalized_aligns_entry_comments() {
     );
 }
 
+#[test]
+fn entry_comments_aligned_after_long_titles_by_characters() {
+    // `€` takes three bytes but one column, like the other characters
+    assert_format(
+        "2026-01-01 a long description for the title
+    a  10 €  ; comment
+    b
+",
+        "2026-01-01 a long description for the title
+    a  10 €                                  ; comment
+    b
+",
+    );
+}
+
 // https://github.com/mondeja/hledger-fmt/issues/79
 #[test]
 fn decimal_marks_declared_by_commodity_directives() {
