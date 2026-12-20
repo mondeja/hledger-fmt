@@ -1,6 +1,6 @@
 use crate::{
     formatter::{
-        ends_lines_with_crlf, format_bytes, format_bytes_if_changed, format_content,
+        ends_lines_with_crlf, format_bytes, format_bytes_if_changed, format_content, EndOfLine,
         FormatJournalOptions,
     },
     parser::{parse_content, DecimalMarks},
@@ -1274,6 +1274,38 @@ fn carriage_returns_at_the_end_of_lines() {
         "2026-01-01 x\n    a  1\r\n    b\r\r",
         "2026-01-01 x\n    a  1\n    b\n",
     );
+}
+
+#[test]
+fn end_of_line_option() {
+    let format = |content: &str, end_of_line| {
+        let opts = FormatJournalOptions::default().with_end_of_line(end_of_line);
+        String::from_utf8(format_bytes(content.as_bytes(), &opts).unwrap()).unwrap()
+    };
+    let lf = "2026-01-01 x\n    a   1\n    b\n";
+    let crlf = "2026-01-01 x\r\n    a   1\r\n    b\r\n";
+    let formatted_lf = "2026-01-01 x\n    a  1\n    b\n";
+    let formatted_crlf = "2026-01-01 x\r\n    a  1\r\n    b\r\n";
+    for content in [lf, crlf] {
+        assert_eq!(format(content, EndOfLine::Lf), formatted_lf);
+        assert_eq!(format(content, EndOfLine::Crlf), formatted_crlf);
+    }
+    assert_eq!(format(lf, EndOfLine::Auto), formatted_lf);
+    assert_eq!(format(crlf, EndOfLine::Auto), formatted_crlf);
+    assert_eq!(
+        FormatJournalOptions::default().end_of_line(),
+        EndOfLine::Auto
+    );
+}
+
+#[test]
+fn end_of_line_from_str() {
+    assert_eq!("auto".parse(), Ok(EndOfLine::Auto));
+    assert_eq!("lf".parse(), Ok(EndOfLine::Lf));
+    assert_eq!("LF".parse(), Ok(EndOfLine::Lf));
+    assert_eq!("CrLf".parse(), Ok(EndOfLine::Crlf));
+    assert_eq!("cr".parse::<EndOfLine>(), Err(()));
+    assert_eq!("".parse::<EndOfLine>(), Err(()));
 }
 
 #[test]

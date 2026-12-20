@@ -28,7 +28,7 @@ mod parser;
 #[cfg(any(test, feature = "tracing"))]
 mod tracing;
 
-pub use formatter::FormatJournalOptions;
+pub use formatter::{EndOfLine, FormatJournalOptions};
 pub use parser::errors::SyntaxError;
 
 /// Format an hledger journal string file content as a String.

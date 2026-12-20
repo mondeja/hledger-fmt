@@ -15,6 +15,49 @@ use crate::parser::{JournalCstNode, JournalFile};
 pub struct FormatJournalOptions {
     estimated_length: usize,
     entry_spacing: usize,
+    end_of_line: EndOfLine,
+}
+
+/// How the lines of formatted journals end
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EndOfLine {
+    /// Like the first line of the journal, with LF or CRLF
+    #[default]
+    Auto,
+    /// With LF (`\n`), like in Unix
+    Lf,
+    /// With CRLF (`\r\n`), like in Windows
+    Crlf,
+}
+
+impl EndOfLine {
+    /// If the lines of a journal end with CRLF
+    #[inline]
+    fn crlf(self, content: &[u8]) -> bool {
+        match self {
+            EndOfLine::Auto => ends_lines_with_crlf(content),
+            EndOfLine::Lf => false,
+            EndOfLine::Crlf => true,
+        }
+    }
+}
+
+/// Parse `auto`, `lf` or `crlf`, in any case
+impl core::str::FromStr for EndOfLine {
+    type Err = ();
+
+    #[inline]
+    fn from_str(value: &str) -> Result<Self, ()> {
+        if value.eq_ignore_ascii_case("auto") {
+            Ok(EndOfLine::Auto)
+        } else if value.eq_ignore_ascii_case("lf") {
+            Ok(EndOfLine::Lf)
+        } else if value.eq_ignore_ascii_case("crlf") {
+            Ok(EndOfLine::Crlf)
+        } else {
+            Err(())
+        }
+    }
 }
 
 impl Default for FormatJournalOptions {
@@ -30,6 +73,24 @@ impl Default for FormatJournalOptions {
                 #[cfg(feature = "env")]
                 {
                     std::env::var("HLEDGER_FMT_ENTRY_SPACING")
+                        .ok()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(compile_time_value)
+                }
+
+                #[cfg(not(feature = "env"))]
+                {
+                    compile_time_value
+                }
+            },
+            end_of_line: {
+                let compile_time_value = option_env!("HLEDGER_FMT_END_OF_LINE")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_default();
+
+                #[cfg(feature = "env")]
+                {
+                    std::env::var("HLEDGER_FMT_END_OF_LINE")
                         .ok()
                         .and_then(|s| s.parse().ok())
                         .unwrap_or(compile_time_value)
@@ -66,6 +127,18 @@ impl FormatJournalOptions {
     #[inline]
     pub fn entry_spacing(&self) -> usize {
         self.entry_spacing
+    }
+
+    #[inline]
+    pub fn with_end_of_line(mut self, end_of_line: EndOfLine) -> Self {
+        self.end_of_line = end_of_line;
+        self
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn end_of_line(&self) -> EndOfLine {
+        self.end_of_line
     }
 }
 
@@ -113,7 +186,7 @@ pub(crate) fn format_bytes(
         entry_spacing: opts.entry_spacing,
         unchanged: None,
         estimated_length: opts.estimated_length,
-        crlf: ends_lines_with_crlf(content),
+        crlf: opts.end_of_line.crlf(content),
         #[cfg(feature = "cli")]
         included_files: None,
     };
@@ -146,7 +219,7 @@ pub(crate) fn format_bytes_if_changed<'c>(
             compared: 0,
         }),
         estimated_length: opts.estimated_length,
-        crlf: ends_lines_with_crlf(content),
+        crlf: opts.end_of_line.crlf(content),
         included_files,
     };
     crate::parser::parse_into_with(content, &mut sink, inherited)?;

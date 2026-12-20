@@ -399,6 +399,33 @@ fn files_included_by_stdin() {
     );
 }
 
+/// `HLEDGER_FMT_END_OF_LINE` sets the line endings of the formatted journals,
+/// which are like their first line by default
+#[cfg(feature = "env")]
+#[test]
+fn end_of_line_from_environment_variable() {
+    let dir = tempdir();
+    let file = dir.path().join("test.journal");
+    for (end_of_line, expected) in [
+        (None, "2015-10-16 food\r\n  expenses:food  $10\r\n"),
+        (Some("lf"), "2015-10-16 food\n  expenses:food  $10\n"),
+        (Some("crlf"), "2015-10-16 food\r\n  expenses:food  $10\r\n"),
+    ] {
+        std::fs::write(&file, "2015-10-16 food\r\n  expenses:food     $10\r\n").unwrap();
+        let mut cmd = init_cmd(&dir);
+        cmd.arg("--fix").env_remove("HLEDGER_FMT_END_OF_LINE");
+        if let Some(end_of_line) = end_of_line {
+            cmd.env("HLEDGER_FMT_END_OF_LINE", end_of_line);
+        }
+        cmd.output().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            expected,
+            "{end_of_line:?}"
+        );
+    }
+}
+
 /// `--no-diff` + `--exit-zero-on-changes`.
 #[test]
 fn no_diff_and_exit_zero_on_changes() {

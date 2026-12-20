@@ -2,6 +2,11 @@
 
 ## Unreleased - [0.4.1]
 
+### New features
+
+- Add the `HLEDGER_FMT_END_OF_LINE` environment variable to end the lines with
+  `lf` or `crlf`, instead of like the first line of each journal (`auto`).
+
 ### Bug fixes
 
 - Align amounts by their decimal marks as hledger reads them, following the

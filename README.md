@@ -188,10 +188,11 @@ fn main() {
 
 <!-- markdownlint-disable line-length -->
 
-| Environment variable        | Default value | Required feature |                    Description                     |
-| --------------------------- | :-----------: | :--------------: | :------------------------------------------------: |
-| `HLEDGER_FMT_ENTRY_SPACING` |      `2`      |                  |  Minimum number of spaces between entry columns.   |
-| `HLEDGER_FMT_GITIGNORE`     |    `true`     |   `gitignore`    | Skip the files ignored by git (`true` or `false`). |
+| Environment variable        | Default value | Required feature |                         Description                         |
+| --------------------------- | :-----------: | :--------------: | :---------------------------------------------------------: |
+| `HLEDGER_FMT_ENTRY_SPACING` |      `2`      |                  |       Minimum number of spaces between entry columns.       |
+| `HLEDGER_FMT_GITIGNORE`     |    `true`     |   `gitignore`    |     Skip the files ignored by git (`true` or `false`).      |
+| `HLEDGER_FMT_END_OF_LINE`   |    `auto`     |                  | Line endings: like the first line (`auto`), `lf` or `crlf`. |
 
 <!-- markdownlint-enable line-length -->
 
