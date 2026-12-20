@@ -310,3 +310,512 @@ fn formatted_journal() {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
     }
 }
+
+/// Tests of the `gitignore` feature
+#[cfg(feature = "gitignore")]
+mod gitignore {
+    use super::{build_cmd, tempdir};
+
+    const UNFORMATTED_JOURNAL: &str = "2015-10-16 food\n  expenses:food     $10\n";
+    const FORMATTED_JOURNAL: &str = "2015-10-16 food\n  expenses:food  $10\n";
+
+    /// Write files in a directory, creating their directories, unformatted
+    /// journals if their content is not given
+    fn write_files(dir: &std::path::Path, files: &[&str]) {
+        for file in files {
+            let (path, content) = file.split_once(':').unwrap_or((file, UNFORMATTED_JOURNAL));
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content.replace("\\n", "\n")).unwrap();
+        }
+    }
+
+    /// Paths of the journals of a directory that are formatted
+    fn formatted_journals<'p>(dir: &std::path::Path, journals: &[&'p str]) -> Vec<&'p str> {
+        journals
+            .iter()
+            .filter(|path| std::fs::read_to_string(dir.join(path)).unwrap() == FORMATTED_JOURNAL)
+            .copied()
+            .collect()
+    }
+
+    /// Run hledger-fmt with `--fix` in a directory, following `.gitignore` files
+    fn fix(dir: &std::path::Path, args: &[&str]) {
+        let output = build_cmd()
+            .current_dir(dir)
+            .arg("--fix")
+            .arg("--exit-zero-on-changes")
+            .args(args)
+            .env_remove("HLEDGER_FMT_GITIGNORE")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// Journals of a repository with `.gitignore` files and `info/exclude`
+    const REPOSITORY_JOURNALS: [&str; 10] = [
+        "a.journal",
+        "ignored.journal",
+        "excluded.journal",
+        "ignored/b.journal",
+        "c.hledger",
+        "kept.hledger",
+        "sub/c.hledger",
+        "sub/d.journal",
+        "sub/e.journal",
+        ".git/f.journal",
+    ];
+
+    fn write_repository(dir: &std::path::Path) {
+        write_files(
+            dir,
+            &[
+                ".git/info/exclude:excluded.journal\\n",
+                ".gitignore:ignored.journal\\nignored/\\n*.hledger\\n!kept.hledger\\n",
+                "sub/.gitignore:!c.hledger\\nd.journal\\n",
+            ],
+        );
+        write_files(dir, &REPOSITORY_JOURNALS);
+    }
+
+    /// The files and directories ignored by the `.gitignore` files and
+    /// `info/exclude` of a repository are skipped, like by git, and so is `.git`.
+    #[test]
+    fn gitignore_skips_ignored_files() {
+        let dir = tempdir();
+        write_repository(dir.path());
+
+        fix(dir.path(), &[]);
+        assert_eq!(
+            formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
+            [
+                "a.journal",
+                "kept.hledger",
+                "sub/c.hledger",
+                "sub/e.journal"
+            ]
+        );
+    }
+
+    /// The rules of the `.gitignore` files of the parent directories apply when
+    /// walking a subdirectory, which is walked even if they ignore it.
+    #[test]
+    fn gitignore_of_parent_directories() {
+        let dir = tempdir();
+        write_repository(dir.path());
+
+        fix(&dir.path().join("sub"), &[]);
+        assert_eq!(
+            formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
+            ["sub/c.hledger", "sub/e.journal"]
+        );
+
+        fix(&dir.path().join("ignored"), &[]);
+        assert_eq!(
+            formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
+            ["ignored/b.journal", "sub/c.hledger", "sub/e.journal"]
+        );
+    }
+
+    /// Files passed are formatted even if ignored.
+    #[test]
+    fn gitignore_doesnt_skip_files_passed() {
+        let dir = tempdir();
+        write_repository(dir.path());
+
+        fix(dir.path(), &["ignored.journal", "c.hledger"]);
+        assert_eq!(
+            formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
+            ["ignored.journal", "c.hledger"]
+        );
+    }
+
+    /// Outside repositories `.gitignore` files are not followed, and inside
+    /// nested repositories only their own rules apply.
+    #[test]
+    fn gitignore_only_inside_repositories() {
+        let journals = ["a.journal", "nested/a.journal", "nested/b.journal"];
+
+        let dir = tempdir();
+        write_files(dir.path(), &[".gitignore:a.journal\\n"]);
+        write_files(dir.path(), &journals);
+        fix(dir.path(), &[]);
+        assert_eq!(formatted_journals(dir.path(), &journals), journals);
+
+        let dir = tempdir();
+        write_files(
+            dir.path(),
+            &[
+                ".git/HEAD:",
+                ".gitignore:a.journal\\n",
+                "nested/.git/HEAD:",
+                "nested/.gitignore:b.journal\\n",
+            ],
+        );
+        write_files(dir.path(), &journals);
+        fix(dir.path(), &[]);
+        assert_eq!(
+            formatted_journals(dir.path(), &journals),
+            ["nested/a.journal"]
+        );
+    }
+
+    /// `HLEDGER_FMT_GITIGNORE=false` disables following `.gitignore` files.
+    #[cfg(feature = "env")]
+    #[test]
+    fn gitignore_disabled_by_environment_variable() {
+        let dir = tempdir();
+        write_repository(dir.path());
+
+        let output = build_cmd()
+            .current_dir(dir.path())
+            .arg("--fix")
+            .arg("--exit-zero-on-changes")
+            .env("HLEDGER_FMT_GITIGNORE", "false")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
+            REPOSITORY_JOURNALS
+        );
+    }
+
+    /// With `core.ignoreCase` enabled in the configuration of the repository,
+    /// patterns are case insensitive.
+    #[test]
+    fn gitignore_ignore_case() {
+        let journals = ["a.journal", "b.hledger"];
+        for (ignore_case, expected) in [(false, &journals[..]), (true, &journals[1..])] {
+            let dir = tempdir();
+            let config = format!(".git/config:[core]\\nignorecase = {ignore_case}\\n");
+            write_files(dir.path(), &[&config, ".gitignore:*.JOURNAL\\n"]);
+            write_files(dir.path(), &journals);
+            fix(dir.path(), &[]);
+            assert_eq!(
+                formatted_journals(dir.path(), &journals),
+                expected,
+                "core.ignoreCase={ignore_case}"
+            );
+        }
+    }
+
+    /// `--no-gitignore` disables following `.gitignore` files.
+    #[test]
+    fn gitignore_disabled_by_option() {
+        let dir = tempdir();
+        write_repository(dir.path());
+
+        fix(dir.path(), &["--no-gitignore"]);
+        assert_eq!(
+            formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
+            REPOSITORY_JOURNALS
+        );
+    }
+
+    /// `--no-gitignore` takes precedence over `HLEDGER_FMT_GITIGNORE=true`.
+    #[cfg(feature = "env")]
+    #[test]
+    fn gitignore_option_takes_precedence_over_environment_variable() {
+        let dir = tempdir();
+        write_repository(dir.path());
+
+        let output = build_cmd()
+            .current_dir(dir.path())
+            .arg("--fix")
+            .arg("--exit-zero-on-changes")
+            .arg("--no-gitignore")
+            .env("HLEDGER_FMT_GITIGNORE", "true")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            formatted_journals(dir.path(), &REPOSITORY_JOURNALS),
+            REPOSITORY_JOURNALS
+        );
+    }
+
+    /// Comparison of the files skipped following `.gitignore` files with the
+    /// ones that git ignores, with the git installed, to detect differences
+    /// between systems and versions of git
+    mod like_git {
+        use crate::{
+            cli::{gather_files_from_directory_and_subdirectories, SearchOptions},
+            file_path::FilePathOrStdin,
+        };
+        use std::{collections::BTreeSet, io::Write, path::Path, process::Command};
+
+        /// Journals of the repository of every case, with names valid in all the
+        /// systems and not only different in case
+        const JOURNALS: [&str; 16] = [
+            "a.journal",
+            "b.hledger",
+            "c.j",
+            "x y.journal",
+            "#hash.journal",
+            "!bang.journal",
+            "[ab].journal",
+            "Upper.journal",
+            "ab.journal",
+            "ab/h.journal",
+            "build/i.journal",
+            "dir/e.journal",
+            "dir/sub/d.journal",
+            "dir/sub/deep/f.hledger",
+            "other/dir/g.journal",
+            ".hidden/k.journal",
+        ];
+
+        /// Rules of a case
+        #[derive(Clone, Copy)]
+        struct Case {
+            /// Content of the `.gitignore` file of the root of the repository
+            gitignore: &'static str,
+            /// Directories and contents of other `.gitignore` files
+            nested: &'static [(&'static str, &'static str)],
+            /// Content of `.git/info/exclude`
+            exclude: &'static str,
+            /// Value of `core.ignoreCase` set in the repository, if any
+            ignore_case: Option<bool>,
+            /// Directory walked, relative to the root of the repository
+            walk: &'static str,
+            /// Version of git, major and minor, from which it behaves like this
+            since_git: (u32, u32),
+        }
+
+        /// Case with the content of the `.gitignore` file of the root
+        const fn gitignore(gitignore: &'static str) -> Case {
+            Case {
+                gitignore,
+                nested: &[],
+                exclude: "",
+                ignore_case: None,
+                walk: "",
+                since_git: (0, 0),
+            }
+        }
+
+        impl Case {
+            const fn nested(self, nested: &'static [(&'static str, &'static str)]) -> Self {
+                Self { nested, ..self }
+            }
+
+            const fn exclude(self, exclude: &'static str) -> Self {
+                Self { exclude, ..self }
+            }
+
+            const fn ignore_case(self, ignore_case: bool) -> Self {
+                Self {
+                    ignore_case: Some(ignore_case),
+                    ..self
+                }
+            }
+
+            const fn walk(self, walk: &'static str) -> Self {
+                Self { walk, ..self }
+            }
+
+            const fn since_git(self, major: u32, minor: u32) -> Self {
+                Self {
+                    since_git: (major, minor),
+                    ..self
+                }
+            }
+        }
+
+        const CASES: &[Case] = &[
+            // names at any level and paths relative to the `.gitignore` file
+            gitignore("a.journal\n"),
+            gitignore("*.journal\n"),
+            gitignore("/a.journal\ndir/e.journal\n"),
+            gitignore("dir/*/\n"),
+            gitignore("?.j\n"),
+            // directories
+            gitignore("dir/\n"),
+            gitignore("build\n.hidden/\n"),
+            // any number of directories
+            gitignore("**/dir\n"),
+            gitignore("dir/**\n"),
+            gitignore("dir/**/f.hledger\n"),
+            gitignore("a**/h.journal\n"),
+            // older versions matched `**` after other characters like `**/`
+            gitignore("a**/*.journal\n").since_git(2, 52),
+            // negations
+            gitignore("*.journal\n!a.journal\n"),
+            gitignore("*\n!*/\n!*.hledger\n"),
+            gitignore("dir/\n!dir/e.journal\n"),
+            // bracket expressions
+            gitignore("[ab].journal\n"),
+            gitignore("\\[ab].journal\n"),
+            gitignore("[!a]*.journal\n"),
+            gitignore("[a-c].*\n"),
+            gitignore("[[:upper:]]*\n"),
+            gitignore("[A]*\n"),
+            gitignore("[a\n"),
+            // escapes, spaces, comments and line endings
+            gitignore("\\#hash.journal\n\\!bang.journal\n"),
+            gitignore("x y.journal   \n"),
+            gitignore("# a.journal\n\nb.hledger\n"),
+            gitignore("a.journal\r\nc.j\r\n"),
+            gitignore("\u{feff}a.journal\n"),
+            // case insensitive patterns
+            gitignore("upper.journal\n*.HLEDGER\n").ignore_case(true),
+            gitignore("upper.journal\n*.HLEDGER\n").ignore_case(false),
+            gitignore("[A]*\n[[:upper:]]*.j\n").ignore_case(true),
+            // nested `.gitignore` files and `info/exclude`
+            gitignore("*.journal\n").nested(&[("dir", "!e.journal\n")]),
+            gitignore("").nested(&[("dir/sub", "/d.journal\ndeep/\n")]),
+            gitignore("!b.hledger\n").exclude("*.hledger\n"),
+            gitignore("").exclude("c.j\n"),
+            // the rules of parent directories apply when walking subdirectories
+            gitignore("sub/\n").walk("dir"),
+            gitignore("*.hledger\n").walk("dir/sub"),
+        ];
+
+        /// Major and minor version of git, if it is installed, which is
+        /// required in CI, where the test fails without it, otherwise it is
+        /// skipped with a warning
+        fn git_version() -> Option<(u32, u32)> {
+            if let Ok(output) = Command::new("git").arg("--version").output() {
+                // like `git version 2.53.0` or `git version 2.53.0.windows.1`
+                let output = String::from_utf8_lossy(&output.stdout);
+                let version = output.split_whitespace().nth(2).unwrap_or_default();
+                let mut numbers = version.split('.').map(|number| number.parse().unwrap_or(0));
+                return Some((numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)));
+            }
+            let ci = std::env::var("CI").is_ok_and(|ci| !ci.is_empty() && ci != "false");
+            assert!(!ci, "git is required to run the tests in CI");
+            // the output of the print macros is captured by the tests
+            let _ = writeln!(
+                std::io::stderr(),
+                "warning: git is not installed, skipping the comparison of .gitignore rules with git"
+            );
+            None
+        }
+
+        /// Run git in a directory, without the system and global configurations
+        fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
+            let no_config = dir.join("nonexistent-config");
+            let output = Command::new("git")
+                .arg("-c")
+                .arg(format!("core.excludesFile={}", no_config.display()))
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", &no_config)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            output.stdout
+        }
+
+        fn is_journal(path: &str) -> bool {
+            [".journal", ".hledger", ".j"]
+                .iter()
+                .any(|extension| path.ends_with(extension))
+        }
+
+        /// Journals that git doesn't ignore and journals that are not skipped
+        /// walking the directory of a case, relative to the root of the repository
+        fn not_ignored(case: &Case) -> (BTreeSet<String>, BTreeSet<String>) {
+            let repository = super::tempdir();
+            let root = repository.path();
+            git(root, &["init", "-q"]);
+            for journal in JOURNALS {
+                let path = root.join(journal);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "").unwrap();
+            }
+            std::fs::write(root.join(".gitignore"), case.gitignore).unwrap();
+            for (dir, gitignore) in case.nested {
+                std::fs::write(root.join(dir).join(".gitignore"), gitignore).unwrap();
+            }
+            std::fs::write(root.join(".git/info/exclude"), case.exclude).unwrap();
+            if let Some(ignore_case) = case.ignore_case {
+                git(
+                    root,
+                    &["config", "core.ignorecase", &ignore_case.to_string()],
+                );
+            }
+
+            let walked_dir = root.join(case.walk);
+            let git_journals = git(
+                &walked_dir,
+                &[
+                    "ls-files",
+                    "--others",
+                    "--exclude-standard",
+                    "--full-name",
+                    "-z",
+                ],
+            )
+            .split(|&byte| byte == 0)
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .filter(|path| is_journal(path))
+            .collect();
+
+            let mut files = Vec::new();
+            let _ = gather_files_from_directory_and_subdirectories(
+                &FilePathOrStdin::from(walked_dir),
+                &mut files,
+                SearchOptions { gitignore: true },
+            );
+            let journals = files
+                .iter()
+                .map(|(path, _)| {
+                    let path = path.as_ref().strip_prefix(root).unwrap();
+                    let components: Vec<_> = path
+                        .components()
+                        .map(|component| component.as_os_str().to_string_lossy())
+                        .collect();
+                    components.join("/")
+                })
+                .collect();
+            (git_journals, journals)
+        }
+
+        #[test]
+        fn gitignore_skips_like_git() {
+            let Some(version) = git_version() else {
+                return;
+            };
+            let (cases, newer_git_cases): (Vec<_>, Vec<_>) =
+                CASES.iter().partition(|case| case.since_git <= version);
+            if !newer_git_cases.is_empty() {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "warning: skipping {} cases of .gitignore rules that need a newer version of git",
+                    newer_git_cases.len()
+                );
+            }
+            let differences: Vec<String> = cases
+                .into_iter()
+                .filter_map(|case| {
+                    let (git_journals, journals) = not_ignored(case);
+                    (git_journals != journals).then(|| {
+                        format!(
+                            "gitignore {:?}, nested {:?}, exclude {:?}, ignore case {:?}, walk {:?}\n  \
+                             only git doesn't ignore: {:?}\n  only hledger-fmt doesn't skip: {:?}",
+                            case.gitignore,
+                            case.nested,
+                            case.exclude,
+                            case.ignore_case,
+                            case.walk,
+                            git_journals.difference(&journals).collect::<Vec<_>>(),
+                            journals.difference(&git_journals).collect::<Vec<_>>(),
+                        )
+                    })
+                })
+                .collect();
+            assert!(differences.is_empty(), "{}", differences.join("\n"));
+        }
+    }
+}

@@ -42,7 +42,7 @@ cargo install hledger-fmt
 To build a binary optimized for size:
 
 ```sh
-cargo install hledger-fmt --profile release-small
+cargo install hledger-fmt --profile small
 ```
 
 ### pre-commit
@@ -52,7 +52,7 @@ Use it with [pre-commit] by adding the hook to your _.pre-commit-config.yaml_:
 ```yaml
 repos:
   - repo: https://github.com/mondeja/hledger-fmt
-    rev: v0.3.10
+    rev: v0.4.0
     hooks:
       # id: hledger-fmt       # Use this id to format files in place
       - id: hledger-fmt-check # Use this id to check files without formatting
@@ -118,7 +118,7 @@ following to your _Cargo.toml_:
 
 ```toml
 [dependencies]
-hledger-fmt = { version = "0.3", default-features = false, features = ["std"] }
+hledger-fmt = { version = "0.4", default-features = false, features = ["std"] }
 ```
 
 ## Usage
@@ -170,32 +170,70 @@ fn main() {
 
 ### Features
 
-- **`color`** (enabled): Build with terminal color support.
-- **`auto-color`** (enabled): Detects if your terminal supports colors.
-- **`diff`** (enabled): Show a diff of the changes made to the files.
-  Adds the `--no-diff` option to disable it.
-- **`cli`** (enabled): Build the CLI binary tool.
 - **`std`**: (enabled) Build with the standard library.
   Disable it to build with `no_std` + `alloc` support.
+- **`cli`** (enabled): Build the CLI binary tool.
+- **`diff`** (enabled): Show a diff of the changes made to the files.
+  Adds the `--no-diff` option to disable it.
+- **`color`** (enabled): Build with terminal color support.
+- **`auto-color`** (enabled): Detects if your terminal supports colors.
+- **`gitignore`**: Skip the files and directories ignored by git
+  (see [Following `.gitignore` files](#following-gitignore-files)).
+  Adds the `--no-gitignore` option to disable it.
 - **`env`**: Read configuration from environment variables at run time.
 - **`tracing`**: Build with tracing support.
   Adds the CLI argument `--trace-file` to write tracing logs to a file.
 
 ### Configuration
 
-By default, hledger-fmt comes with sensible opinionated defaults. You can customize
-them at compile or run time by using the next environment variables:
-
 <!-- markdownlint-disable line-length -->
 
-| Variable name               | Default value |                   Description                   |
-| --------------------------- | :-----------: | :---------------------------------------------: |
-| `HLEDGER_FMT_ENTRY_SPACING` |      `2`      | Minimum number of spaces between entry columns. |
+| Environment variable        | Default value | Required feature |                    Description                     |
+| --------------------------- | :-----------: | :--------------: | :------------------------------------------------: |
+| `HLEDGER_FMT_ENTRY_SPACING` |      `2`      |                  |  Minimum number of spaces between entry columns.   |
+| `HLEDGER_FMT_GITIGNORE`     |    `true`     |   `gitignore`    | Skip the files ignored by git (`true` or `false`). |
 
 <!-- markdownlint-enable line-length -->
 
 By default, environment variables are read at compile time only. Enabling the `env`
-feature adds support for reading these variables at runtime.
+feature adds support for reading them at runtime.
+
+### Following `.gitignore` files
+
+```sh
+cargo install hledger-fmt --features gitignore
+```
+
+hledger-fmt skips the files and directories that git ignores when it searches
+for journals in directories inside git repositories:
+
+- It follows the patterns of the `.gitignore` files of each directory and its
+  parent directories, up to the root of the repository, and of the
+  `.git/info/exclude` file, with the rules of git: the patterns of deeper
+  `.gitignore` files take precedence and, in each file, the last one that
+  matches a path decides if it is ignored.
+- Patterns are case insensitive if `core.ignoreCase` is enabled in the
+  configuration of the repository, which git enables in repositories created
+  in file systems that are not case sensitive, like the default ones of macOS
+  and Windows.
+- It doesn't search inside `.git` directories.
+- Outside git repositories, `.gitignore` files are not followed. Inside
+  repositories nested in others, only their own patterns are followed.
+- Files passed explicitly are always formatted. The directories passed, or the
+  current directory when no files are passed, are searched even if ignored.
+
+Pass the `--no-gitignore` option, or set the `HLEDGER_FMT_GITIGNORE`
+environment variable to `false`, to not skip them. The option takes precedence
+over the environment variable.
+
+<details>
+  <summary>Differences with git</summary>
+
+- Files tracked by git are skipped if ignored.
+- `core.ignoreCase` is only read from the configuration of the repository.
+- Global ignore files, like the one set by `core.excludesFile`, are not read.
+
+</details>
 
 [cargo-binstall]: https://github.com/cargo-bins/cargo-binstall
 [hledger]: https://hledger.org

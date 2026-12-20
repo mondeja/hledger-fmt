@@ -140,6 +140,15 @@ re-scans slices to compute display widths.
   handles input discovery (walking directories with the entry types of the
   directory listing), diffing, writing the formatted output as bytes and exit
   codes.
+- **Gitignore rules (`src/cli/gitignore.rs`, `gitignore` feature)** – while
+  walking directories inside git repositories, skips the entries ignored by
+  the `.gitignore` files from the root of the repository to each directory and
+  by `info/exclude`, with the precedence of git. Patterns are compiled into
+  segments between slashes (`**` or globs of bytes, `?`, `*` and bracket
+  expressions), matched against the components of the paths,
+  case insensitively if `core.ignoreCase` is enabled in the configuration of
+  the repository.
+  Without the feature the walk has no code nor data about it.
 - **Library facade (`src/lib.rs`)** – exposes `format_journal`,
   `format_journal_with_options`, `format_journal_bytes` and
   `format_journal_bytes_with_options`. The functions returning a `String` don't

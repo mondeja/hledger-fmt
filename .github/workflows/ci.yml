@@ -87,7 +87,7 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.variant }}" = "small" ]; then
-            profile=release-small
+            profile=small
             std_features="-Z build-std-features=optimize_for_size"
           else
             profile=release

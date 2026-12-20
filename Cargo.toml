@@ -1,6 +1,6 @@
 [package]
 name = "hledger-fmt"
-version = "0.3.10"
+version = "0.4.0"
 rust-version = "1.74.1"
 edition = "2021"
 description = "An opinionated hledger's journal files formatter."
@@ -48,6 +48,7 @@ diff = ["dep:similar"]
 manpages = ["dep:clap_mangen"]
 cli = ["dep:clap", "std"]
 env = []
+gitignore = ["cli"]
 bench = []
 tracing = [
   "dep:tracing",
@@ -62,7 +63,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 
-[profile.release-small]
+[profile.small]
 inherits = "release"
 opt-level = "z" # optimize for size
 

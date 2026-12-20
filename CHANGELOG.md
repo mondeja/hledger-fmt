@@ -1,12 +1,35 @@
 # CHANGELOG
 
-## Unreleased - [0.3.11]
+## 2026-12-20 - [0.4.0]
+
+This release can affect how your transaction titles and its comments are formatted,
+to be more aligned how hledger formats them. No big breaking changes are expected.
+
+### New features
+
+- Add the `gitignore` feature to skip the files and directories ignored by the
+  `.gitignore` files of git repositories, and their `info/exclude` files.
+
+### Changes
+
+- Format transaction titles like hledger does, separating their date, status,
+  code and description by one space and removing the spaces at their end.
+  The spaces inside descriptions and the titles that don't start with a date,
+  like the ones of periodic transactions, are kept.
+- Keep the control characters of the journals in the diffs printed without
+  colors, when STDERR doesn't support them, as in the ones printed with colors.
+- Rename the `release-small` profile, to build binaries optimized for size, to
+  `small`, so they are built with `cargo install hledger-fmt --profile small`.
 
 ### Enhancements
 
+This release is faster and uses less memory. With a 23 MB journal, the CLI formats
+about twice as fast using half the memory, checks it when it is already formatted
+about 2.5 times as fast using a quarter of the memory, and prints the diff of a
+change about 7 times as fast.
+
 - Format journals while parsing them, block by block, instead of building the
-  tree of the whole journal first. Big journals are formatted about 40% faster
-  from the CLI, allocating about 75% less memory.
+  tree of the whole journal first.
 - Walk directories about 3 times faster, taking the type of each entry from the
   directory listing instead of querying the file system.
 - Write the formatted content to STDOUT as bytes, without converting it to a
@@ -18,19 +41,7 @@
 - Print diffs about 2.5 times faster, writing their lines to STDERR through a
   single buffered stream instead of one write per line.
 - Check already formatted journals from the CLI about 25% faster, comparing
-  their formatted content with them in chunks while formatting them, instead
-  of building their whole formatted content to compare it after.
-
-### Changes
-
-- Format transaction titles like hledger does, separating their date, status,
-  code and description by one space and removing the spaces at their end. The
-  spaces inside descriptions and the titles that don't start with a date, like
-  the ones of periodic transactions, are kept.
-- Print diffs without colors, when STDERR doesn't support them, about twice as
-  fast, writing their lines without colors instead of removing them after. The
-  control characters of the journals are kept in these diffs, as in the ones
-  with colors.
+  their formatted content with them in chunks while formatting them.
 
 ## 2026-12-19 - [0.3.10]
 
@@ -306,7 +317,7 @@
 
 First beta release
 
-[0.3.11]: https://github.com/mondeja/hledger-fmt/compare/v0.3.10...master
+[0.4.0]: https://github.com/mondeja/hledger-fmt/compare/v0.3.10...v0.4.0
 [0.3.10]: https://github.com/mondeja/hledger-fmt/compare/v0.3.9...v0.3.10
 [0.3.9]: https://github.com/mondeja/hledger-fmt/compare/v0.3.8...v0.3.9
 [0.3.8]: https://github.com/mondeja/hledger-fmt/compare/v0.3.7...v0.3.8

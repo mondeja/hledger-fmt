@@ -1,3 +1,7 @@
 config:
   no-duplicate-heading: false
   first-line-heading: false
+  no-inline-html:
+    allowed_elements:
+      - details
+      - summary

@@ -5,20 +5,28 @@ use clap::{value_parser, Arg, ArgAction, Command};
 #[cold]
 #[allow(clippy::missing_inline_in_public_items)]
 pub fn build() -> Command {
+    #[cfg(feature = "gitignore")]
+    let gitignore_help = " Inside git repositories, the files and directories that their \
+        '.gitignore' files ignore are skipped, unless '--no-gitignore' is passed or \
+        the environment variable HLEDGER_FMT_GITIGNORE is 'false'.";
+    #[cfg(not(feature = "gitignore"))]
+    let gitignore_help = "";
+
     let cmd = Command::new("hledger-fmt")
         .long_about("An opinionated hledger's journal files formatter.")
         .override_usage("hledger-fmt [OPTIONS] [FILES]...\n")
         .arg(
             Arg::new("files")
-                .help(
+                .help(format!(
                     "Paths of files to format. To read from STDIN pass '-'.\n\
             \n\
             If not defined, hledger-fmt will search for hledger files in the \
             current directory and its subdirectories (those that have the \
             extensions '.journal', '.hledger' or '.j'). \
             If the paths passed are directories, hledger-fmt will search for \
-            hledger files in those directories and their subdirectories.",
-                )
+            hledger files in those directories and their subdirectories.\
+            {gitignore_help}",
+                ))
                 .action(ArgAction::Append)
                 .value_parser(value_parser!(String))
                 .value_name("FILES")
@@ -43,6 +51,19 @@ pub fn build() -> Command {
             .help(
                 "Don't print diff between original and formatted files, \
                  but formatted content instead.",
+            )
+            .action(ArgAction::SetTrue),
+    );
+
+    #[cfg(feature = "gitignore")]
+    let cmd = cmd.arg(
+        Arg::new("no-gitignore")
+            .long("no-gitignore")
+            .help(
+                "Don't skip the files and directories ignored by the '.gitignore' \
+                 files of git repositories when searching for hledger files in \
+                 directories. Takes precedence over the environment variable \
+                 HLEDGER_FMT_GITIGNORE.",
             )
             .action(ArgAction::SetTrue),
     );
