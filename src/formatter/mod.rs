@@ -399,7 +399,9 @@ fn format_transaction(
         buffer.push(b' ');
         buffer.extend_from_slice(&title.description);
     }
-    let title_chars_count = crate::byte_str::utf8_chars_count(&buffer[title_start..]);
+    let title_end = buffer.len();
+    // only needed to align the comments of entries, so counted for the first
+    let mut title_chars_count = None;
 
     if let Some(comment) = title_comment {
         push_spaces(buffer, 2);
@@ -426,8 +428,16 @@ fn format_transaction(
                     let comment_separation = entry_spacing + widths.amounts[last].1 as usize
                         - e.amounts_chars_counts[last].1 as usize;
 
-                    let entry_line_chars_count =
-                        crate::byte_str::utf8_chars_count(&buffer[line_start..]);
+                    let title_chars_count = *title_chars_count.get_or_insert_with(|| {
+                        crate::byte_str::utf8_chars_count(&buffer[title_start..title_end])
+                    });
+                    // the line has the name and the value of the entry and
+                    // spaces, so its characters are bytes if they are ASCII
+                    let entry_line_chars_count = if e.ascii {
+                        buffer.len() - line_start
+                    } else {
+                        crate::byte_str::utf8_chars_count(&buffer[line_start..])
+                    };
                     let n_spaces = if title_chars_count + 2 > entry_line_chars_count + 2 {
                         title_chars_count + 2 - entry_line_chars_count
                     } else {
