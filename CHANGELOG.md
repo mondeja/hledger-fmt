@@ -18,6 +18,8 @@
   order mark, which hledger ignores, keeping the mark.
 - Keep the CRLF line endings of journals, like the ones written on Windows,
   instead of changing them to LF. The lines end like the first one.
+- Enable the features that the `env`, `manpages` and `tracing` features need,
+  so they build without the default features.
 
 ### Enhancements
 
