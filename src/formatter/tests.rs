@@ -868,6 +868,108 @@ fn decimal_marks_declared_by_decimal_mark_and_default_commodity_directives() {
     );
 }
 
+#[test]
+fn decimal_marks_declared_by_format_subdirectives() {
+    assert_format(
+        r#"commodity JPY
+  format 1,000. JPY
+
+2025-01-01 cash
+    a  100.50 EUR
+    b  9,999 JPY
+"#,
+        r#"commodity JPY
+  format 1,000. JPY
+
+2025-01-01 cash
+    a    100.50 EUR
+    b  9,999 JPY
+"#,
+    );
+}
+
+#[test]
+fn decimal_marks_declared_after_amounts() {
+    // like for hledger, the directives only apply to the amounts after them
+    assert_format(
+        r#"2025-01-01 before
+    a  100.50 EUR
+    b  9,999 JPY
+
+commodity 1,000. JPY
+
+2025-01-02 after
+    a  100.50 EUR
+    b  9,999 JPY
+"#,
+        r#"2025-01-01 before
+    a  100.50 EUR
+    b    9,999 JPY
+
+commodity 1,000. JPY
+
+2025-01-02 after
+    a    100.50 EUR
+    b  9,999 JPY
+"#,
+    );
+}
+
+#[test]
+fn decimal_marks_declared_by_commodity_directives_with_comments() {
+    assert_format(
+        r#"commodity 1,000. JPY  ; yen
+
+2025-01-01 cash
+    a  100.50 EUR
+    b  9,999 JPY
+"#,
+        r#"commodity 1,000. JPY  ; yen
+
+2025-01-01 cash
+    a    100.50 EUR
+    b  9,999 JPY
+"#,
+    );
+}
+
+#[test]
+fn decimal_marks_of_quoted_commodities_and_amounts_without_commodity() {
+    assert_format(
+        r#"commodity 1.000,00 "AB C"
+commodity 1.000,00
+
+2025-01-01 cash
+    a  100,50 EUR
+    b  9.999 "AB C"
+    c  9.999
+"#,
+        r#"commodity 1.000,00 "AB C"
+commodity 1.000,00
+
+2025-01-01 cash
+    a    100,50 EUR
+    b  9.999 "AB C"
+    c  9.999
+"#,
+    );
+}
+
+#[test]
+fn decimal_marks_of_numbers_with_repeated_separators() {
+    // repeated separators are digit group marks, so the number is integer
+    assert_format(
+        r#"2025-01-01 cash
+    a  100.50 EUR
+    b  1,999,999 JPY
+"#,
+        r#"2025-01-01 cash
+    a        100.50 EUR
+    b  1,999,999 JPY
+"#,
+    );
+}
+
 // https://github.com/mondeja/hledger-fmt/issues/32
 #[test]
 fn transaction_with_multiple_currency_formatting() {
