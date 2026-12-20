@@ -27,7 +27,6 @@ required-features = ["cli"]
 
 [dependencies]
 clap = { workspace = true, optional = true }
-similar = { version = "3", optional = true }
 anstream = { version = "1", optional = true, default-features = false }
 anstyle = { version = "1", optional = true, default-features = false }
 tracing = { workspace = true, optional = true }
@@ -44,7 +43,7 @@ default = ["color", "auto-color", "diff", "cli", "std"]
 std = []
 color = ["dep:anstream", "dep:anstyle", "clap/color"]
 auto-color = ["anstream?/auto", "anstream?/wincon"]
-diff = ["dep:similar"]
+diff = []
 manpages = ["dep:clap_mangen"]
 cli = ["dep:clap", "std"]
 env = []
