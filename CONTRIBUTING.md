@@ -6,6 +6,17 @@
 cargo build && cargo test
 ```
 
+To also run the tests of all the features, like in CI:
+
+```sh
+cargo build --all-features && cargo test --all-features
+```
+
+The tests of the `gitignore` feature compare the files that it skips with the
+ones that git ignores, so they need git. Without it they are skipped with a
+warning, except in CI (when the `CI` environment variable is set), where they
+fail.
+
 ## Running benchmarks
 
 ```sh
