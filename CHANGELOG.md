@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## Unreleased - [0.4.1]
+## 2026-12-21 - [0.4.1]
 
 ### New features
 
@@ -344,7 +344,7 @@ change about 7 times as fast.
 
 First beta release
 
-[0.4.1]: https://github.com/mondeja/hledger-fmt/compare/v0.4.0...master
+[0.4.1]: https://github.com/mondeja/hledger-fmt/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/mondeja/hledger-fmt/compare/v0.3.10...v0.4.0
 [0.3.10]: https://github.com/mondeja/hledger-fmt/compare/v0.3.9...v0.3.10
 [0.3.9]: https://github.com/mondeja/hledger-fmt/compare/v0.3.8...v0.3.9
