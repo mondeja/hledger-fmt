@@ -155,9 +155,12 @@ re-scans slices to compute display widths.
   whitespace and keeps the lines that are not blank in the same order, the
   lines of a journal and its formatted content are aligned in one pass,
   pairing in order the lines that are not blank and the blank lines between
-  them, instead of searching for the shortest diff. The CLI prints all the
-  lines, each one after the sign of its change, and the consecutive changes
-  as their deleted lines before their inserted lines.
+  them, instead of searching for the shortest diff. The consecutive changes
+  are visited as their deleted lines before their inserted lines. In the same
+  pass, the changes are grouped with up to 3 equal lines around them in the
+  hunks of the unified diffs that the CLI prints. Each hunk keeps the ranges
+  of bytes of its changes, to print its lines when it ends without aligning
+  them again.
 - **Included files (`src/cli/include.rs`)** – when the parser reads an
   `include` directive, the sink of the CLI finds the included files like
   hledger 2.0 does: relative to the directory of the including file, expanding

@@ -138,10 +138,8 @@ fn format_journals(journals: &[Journal], options: &Options) -> i32 {
             }
             #[cfg(feature = "diff")]
             (Output::Diff, Some(formatted)) => {
-                if journals.len() > 1 {
-                    messages.header(journal);
-                }
-                print_diff(content, &formatted);
+                messages.separate();
+                print_diff(journal, content, &formatted);
             }
             _ => {}
         }
@@ -166,7 +164,7 @@ impl Messages {
         self.printed = true;
     }
 
-    /// Print the name of a journal before its formatted content or its diff
+    /// Print the name of a journal before its formatted content
     fn header(&mut self, journal: &FilePathOrStdin) {
         self.separate();
         let separator = "=".repeat(journal.to_string_lossy().chars().count());
@@ -186,12 +184,16 @@ fn write_stdout(content: &[u8]) {
     }
 }
 
-/// Print a diff between original and formatted content, colored when
-/// STDERR supports it
+/// Lines around the changes of diffs
+#[cfg(feature = "diff")]
+const DIFF_CONTEXT: usize = 3;
+
+/// Print the unified diff between a journal and its formatted content,
+/// colored when STDERR supports it
 #[cfg(feature = "diff")]
 #[cold]
 #[inline(never)]
-fn print_diff(original: &[u8], formatted: &[u8]) {
+fn print_diff(journal: &FilePathOrStdin, original: &[u8], formatted: &[u8]) {
     use std::io::BufWriter;
 
     // lock STDERR once and buffer the lines, instead of writing each one
@@ -203,16 +205,18 @@ fn print_diff(original: &[u8], formatted: &[u8]) {
             // remove them byte by byte, which also removes the control
             // characters of the content
             write_diff(
+                journal,
                 original,
                 formatted,
                 BufWriter::new(std::io::stderr().lock()),
             )
         } else {
-            write_colored_diff(original, formatted, BufWriter::new(stderr.lock()))
+            write_colored_diff(journal, original, formatted, BufWriter::new(stderr.lock()))
         }
     };
     #[cfg(not(feature = "color"))]
     let result = write_diff(
+        journal,
         original,
         formatted,
         BufWriter::new(std::io::stderr().lock()),
@@ -226,57 +230,98 @@ fn print_diff(original: &[u8], formatted: &[u8]) {
     }
 }
 
-/// Write the lines of a diff, each one after the sign of its change
+/// Write the unified diff between a journal and its formatted content
 #[cfg(feature = "diff")]
 fn write_diff(
+    journal: &FilePathOrStdin,
     original: &[u8],
     formatted: &[u8],
     mut out: impl std::io::Write,
 ) -> std::io::Result<()> {
-    crate::diff::diff_lines(original, formatted, |change, line| {
-        out.write_all(&[change.sign(), b' '])?;
-        write_diff_line(&mut out, line)
+    let path = diff_path(journal);
+    writeln!(out, "--- a/{path}\n+++ b/{path}")?;
+    crate::diff::diff_hunks(original, formatted, DIFF_CONTEXT, |hunk| {
+        writeln!(out, "{hunk}")?;
+        hunk.lines(|change, line| {
+            out.write_all(&[change.sign()])?;
+            write_diff_line(&mut out, line)
+        })
     })?;
     out.flush()
 }
 
-/// Write the lines of a diff, each one after the sign of its change and
-/// colored by it
+/// Write the unified diff between a journal and its formatted content, with
+/// its lines colored by their changes
 #[cfg(all(feature = "diff", feature = "color"))]
 fn write_colored_diff(
+    journal: &FilePathOrStdin,
     original: &[u8],
     formatted: &[u8],
     mut out: impl std::io::Write,
 ) -> std::io::Result<()> {
     use crate::diff::Change;
 
+    let bold = anstyle::Style::new().bold();
+    let cyan = anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::Cyan.into()));
     let bright_red = anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::BrightRed.into()));
     let bright_green = anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::BrightGreen.into()));
     let dimmed = anstyle::Style::new().dimmed();
 
-    crate::diff::diff_lines(original, formatted, |change, line| {
-        let style = match change {
-            Change::Delete => bright_red,
-            Change::Insert => bright_green,
-            Change::Equal => dimmed,
-        };
-        write!(out, "{style}")?;
-        out.write_all(&[change.sign(), b' '])?;
-        write_diff_line(&mut out, line)?;
-        write!(out, "{style:#}")
+    let path = diff_path(journal);
+    writeln!(
+        out,
+        "{bold}--- a/{path}{bold:#}\n{bold}+++ b/{path}{bold:#}"
+    )?;
+    crate::diff::diff_hunks(original, formatted, DIFF_CONTEXT, |hunk| {
+        writeln!(out, "{cyan}{hunk}{cyan:#}")?;
+        hunk.lines(|change, line| {
+            let style = match change {
+                Change::Delete => bright_red,
+                Change::Insert => bright_green,
+                Change::Equal => dimmed,
+            };
+            write!(out, "{style}")?;
+            out.write_all(&[change.sign()])?;
+            write_diff_line(&mut out, line)?;
+            write!(out, "{style:#}")
+        })
     })?;
     out.flush()
 }
 
-/// Write a line of a diff, ending it with a newline if it has none, like
-/// the last line of a file can be
+/// Path of a journal in the headers of its diff, after the prefixes `a/`
+/// and `b/`, like git writes it: without the current directory at the start,
+/// which `git apply` rejects, and followed by a tab if it has spaces, as GNU
+/// patch reads it until a tab
+#[cfg(feature = "diff")]
+fn diff_path(journal: &FilePathOrStdin) -> String {
+    let mut path = match journal {
+        FilePathOrStdin::FilePath(path) => path
+            .strip_prefix(".")
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned(),
+        FilePathOrStdin::Stdin => journal.to_string(),
+    };
+    #[cfg(windows)]
+    {
+        path = path.replace('\\', "/");
+    }
+    if path.contains(' ') {
+        path.push('\t');
+    }
+    path
+}
+
+/// Write a line of a diff and, if it doesn't end with a newline, like the
+/// last line of a file can, a newline and the mark of unified diffs for it
 #[cfg(feature = "diff")]
 fn write_diff_line(out: &mut impl std::io::Write, line: &[u8]) -> std::io::Result<()> {
     out.write_all(line)?;
     if line.last() == Some(&b'\n') {
         Ok(())
     } else {
-        out.write_all(b"\n")
+        out.write_all(b"\n\\ No newline at end of file\n")
     }
 }
 

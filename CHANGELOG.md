@@ -7,6 +7,11 @@
 - Add the `HLEDGER_FMT_END_OF_LINE` environment variable to end the lines with
   `lf` or `crlf`, instead of like the first line of each journal (`auto`).
 
+### Changes
+
+- Print unified diffs, with 3 lines around the changes, which `git apply`
+  applies, instead of all the lines of the journals.
+
 ### Bug fixes
 
 - Align amounts by their decimal marks as hledger reads them, following the

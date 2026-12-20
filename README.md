@@ -173,8 +173,8 @@ fn main() {
 - **`std`**: (enabled) Build with the standard library.
   Disable it to build with `no_std` + `alloc` support.
 - **`cli`** (enabled): Build the CLI binary tool.
-- **`diff`** (enabled): Show a diff of the changes made to the files.
-  Adds the `--no-diff` option to disable it.
+- **`diff`** (enabled): Show the changes made to the files as unified diffs,
+  which `git apply` applies. Adds the `--no-diff` option to disable it.
 - **`color`** (enabled): Build with terminal color support.
 - **`auto-color`** (enabled): Detects if your terminal supports colors.
 - **`gitignore`**: Skip the files and directories ignored by git
