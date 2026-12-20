@@ -16,10 +16,14 @@ pub fn run(cmd: clap::Command) -> i32 {
     let args = match cmd.try_get_matches() {
         Ok(args) => args,
         Err(e) => {
-            // wrong arguments exit with code 1, like other errors, instead of
-            // the code 2 of clap, which means that journals are not formatted
+            // instead of the code 2 of clap, which means that journals were
+            // not formatted
             _ = e.print();
-            return if e.exit_code() == 0 { 0 } else { 1 };
+            return if e.exit_code() == 0 {
+                0
+            } else {
+                exit_code::USAGE
+            };
         }
     };
 
@@ -34,8 +38,25 @@ pub fn run(cmd: clap::Command) -> i32 {
 
     match read_journals(&args) {
         Ok(journals) => format_journals(&journals, &Options::new(&args)),
-        Err(()) => 1,
+        Err(exitcode) => exitcode,
     }
+}
+
+/// Exit codes. The ones of the issues found formatting the journals are bits,
+/// added when there are several, and the ones of the errors that stop before
+/// formatting are like the ones of sysexits.
+mod exit_code {
+    /// Some journals have syntax errors
+    pub(super) const SYNTAX_ERRORS: i32 = 1;
+    /// Some journals were not formatted
+    pub(super) const NOT_FORMATTED: i32 = 2;
+    /// Some journals can't be written with `--fix`
+    pub(super) const NOT_WRITTEN: i32 = 4;
+    /// The arguments are wrong, like `EX_USAGE`
+    pub(super) const USAGE: i32 = 64;
+    /// The paths passed can't be read, or no journals are found, like
+    /// `EX_NOINPUT`
+    pub(super) const NO_INPUT: i32 = 66;
 }
 
 /// Journal to format, with its content
@@ -83,9 +104,8 @@ impl Options {
     }
 }
 
-/// Format the journals and return the exit code: 1 if a journal could not
-/// be formatted or written, 2 if a journal was not formatted, unless
-/// `--exit-zero-on-changes` is passed, or 0
+/// Format the journals and return the exit code, with the bits of the issues
+/// found
 fn format_journals(journals: &[Journal], options: &Options) -> i32 {
     let mut exitcode = 0;
     let mut messages = Messages::default();
@@ -116,13 +136,13 @@ fn format_journals(journals: &[Journal], options: &Options) -> i32 {
                     "{}",
                     crate::parser::errors::build_error_context(&e, content, journal)
                 );
-                exitcode = 1;
+                exitcode |= exit_code::SYNTAX_ERRORS;
                 continue;
             }
         };
 
-        if formatted.is_some() && exitcode == 0 && !options.exit_zero_on_changes {
-            exitcode = 2;
+        if formatted.is_some() && !options.exit_zero_on_changes {
+            exitcode |= exit_code::NOT_FORMATTED;
         }
 
         match (options.output, journal.file(), formatted) {
@@ -130,7 +150,7 @@ fn format_journals(journals: &[Journal], options: &Options) -> i32 {
                 if let Err(e) = std::fs::write(file, formatted) {
                     messages.separate();
                     eprintln!("Error writing file {journal}: {e}");
-                    exitcode = 1;
+                    exitcode |= exit_code::NOT_WRITTEN;
                 }
             }
             // STDIN has no file to write
@@ -356,8 +376,8 @@ fn write_diff_line(out: &mut impl std::io::Write, line: &[u8]) -> std::io::Resul
 /// Read the journals to format: STDIN, if `-` or `--stdin-filename` is
 /// passed, or the hledger files passed and the ones in the directories
 /// passed, or in the current directory if no files are passed. Prints the
-/// errors found.
-fn read_journals(args: &clap::ArgMatches) -> Result<Vec<Journal>, ()> {
+/// errors found, and returns their exit code.
+fn read_journals(args: &clap::ArgMatches) -> Result<Vec<Journal>, i32> {
     let stdin_filename = args.get_one::<String>("stdin-filename");
     let mut paths = Vec::new();
     let mut stdin = stdin_filename.is_some();
@@ -372,13 +392,15 @@ fn read_journals(args: &clap::ArgMatches) -> Result<Vec<Journal>, ()> {
     if stdin {
         if !paths.is_empty() {
             eprintln!("Cannot read from STDIN and pass files at the same time.");
-            return Err(());
+            return Err(exit_code::USAGE);
         }
         // editors can pass an empty path for new files
         let path = stdin_filename
             .filter(|path| !path.is_empty())
             .map(std::path::PathBuf::from);
-        return read_stdin().map(|content| vec![(FilePathOrStdin::Stdin(path), content)]);
+        return read_stdin()
+            .map(|content| vec![(FilePathOrStdin::Stdin(path), content)])
+            .map_err(|()| exit_code::NO_INPUT);
     }
 
     let search_options = SearchOptions {
@@ -400,7 +422,7 @@ fn read_journals(args: &clap::ArgMatches) -> Result<Vec<Journal>, ()> {
         error |= read_path(path, &mut journals, search_options).is_err();
     }
     if error {
-        return Err(());
+        return Err(exit_code::NO_INPUT);
     }
 
     if journals.is_empty() {
@@ -417,7 +439,7 @@ fn read_journals(args: &clap::ArgMatches) -> Result<Vec<Journal>, ()> {
                  Ensure that they have extensions '.hledger', '.journal' or '.j'.",
             );
         }
-        return Err(());
+        return Err(exit_code::NO_INPUT);
     }
     Ok(journals)
 }

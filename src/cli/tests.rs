@@ -117,20 +117,21 @@ fn no_args_and_no_journals_prints_help() {
     let mut cmd = init_cmd(&dir);
 
     let output = cmd.output().unwrap();
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(66));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(
         "No hledger journal files found in the current directory nor its subdirectories."
     ))
 }
 
-/// Wrong arguments exit with code 1, like other errors, as code 2 means that
-/// journals are not formatted, and `--help` and `--version` with code 0
+/// Wrong arguments exit with code 64, instead of the code 2 of clap, which
+/// means that journals were not formatted, and `--help` and `--version` with
+/// code 0
 #[test]
 fn exit_codes_of_arguments() {
     for (arg, code) in [
-        ("--wrong", 1),
-        ("--stdin-filename", 1),
+        ("--wrong", 64),
+        ("--stdin-filename", 64),
         ("--help", 0),
         ("--version", 0),
     ] {
@@ -142,6 +143,29 @@ fn exit_codes_of_arguments() {
             &output.stderr
         };
         assert!(!printed.is_empty(), "{arg}");
+    }
+}
+
+/// The exit codes of the issues found formatting journals are added, and
+/// paths that don't exist exit with code 66 before formatting
+#[test]
+fn exit_codes_of_issues() {
+    let dir = tempdir();
+    std::fs::write(
+        dir.path().join("unformatted.journal"),
+        "2015-10-16 food\n  expenses:food     $10\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("syntax error.journal"), "  foo\n").unwrap();
+
+    for (args, code) in [
+        (&[][..], 3),
+        (&["--exit-zero-on-changes"], 1),
+        (&["unformatted.journal"], 2),
+        (&["unformatted.journal", "nonexistent.journal"], 66),
+    ] {
+        let output = init_cmd(&dir).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
     }
 }
 
@@ -292,7 +316,7 @@ fn stdin_and_files_at_the_same_time() {
             .write_stdin("2015-10-16 food\n  expenses:food     $10\n")
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert_eq!(output.status.code(), Some(64), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
@@ -343,7 +367,7 @@ fn fix_stdin() {
     assert!(!dir.path().join("test.journal").exists());
 }
 
-/// Files that `--fix` can't write exit with code 1, even with
+/// Files that `--fix` can't write exit with code 4, even with
 /// `--exit-zero-on-changes`
 #[test]
 fn fix_files_that_cant_be_written() {
@@ -362,7 +386,7 @@ fn fix_files_that_cant_be_written() {
         .args(["--fix", "--exit-zero-on-changes"])
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(4));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.starts_with("Error writing file "), "{stderr}");
 }
@@ -1145,18 +1169,34 @@ fn formatted_journal() {
 /// default features
 #[cfg(all(feature = "diff", not(feature = "gitignore"), not(feature = "tracing")))]
 mod default_features {
-    /// The README shows the help of the CLI built with the default features
+    /// The README shows the help of the CLI built with the default features,
+    /// which the test updates when it is outdated
     #[test]
     fn readme_shows_help() {
         let help = crate::cli::builder::build().render_long_help().to_string();
         // without the whitespace at the end of the lines, which is removed
         let lines: Vec<&str> = help.trim_end().lines().map(str::trim_end).collect();
-        let block = format!("```text\n{}\n```", lines.join("\n"));
-        let readme = std::fs::read_to_string("README.md").unwrap();
-        assert!(
-            readme.contains(&block),
-            "Update the help in README.md:\n\n{block}"
-        );
+        let help = lines.join("\n");
+
+        let content = std::fs::read_to_string("README.md").unwrap();
+        // the lines end with CRLF in Windows
+        let readme = content.replace("\r\n", "\n");
+        // the help is in the first code block after its summary
+        let summary = readme
+            .find("<summary>hledger-fmt --help</summary>")
+            .expect("README.md has no summary of the help");
+        let start = summary + readme[summary..].find("```text\n").unwrap() + "```text\n".len();
+        let end = start + readme[start..].find("\n```").unwrap();
+        if readme[start..end] == help {
+            return;
+        }
+
+        let mut updated = format!("{}{help}{}", &readme[..start], &readme[end..]);
+        if content.contains("\r\n") {
+            updated = updated.replace('\n', "\r\n");
+        }
+        std::fs::write("README.md", updated).unwrap();
+        panic!("The help in README.md was outdated, and it has been updated");
     }
 }
 

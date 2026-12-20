@@ -183,6 +183,22 @@ Options:
   -V, --version
           Print version.
 
+Exit codes:
+  0   The journals are formatted already, or formatting changes them and
+      '--exit-zero-on-changes' is passed.
+  1   Some journals have syntax errors, so they can't be formatted.
+  2   Formatting changes some journals. With '--fix', they are written
+      formatted, but the code is still 2, unless '--exit-zero-on-changes' is
+      passed.
+  4   '--fix' can't write some formatted journals.
+  64  The arguments are wrong, like an unknown option, or '-' with files.
+  66  The paths passed don't exist or can't be read, or no journals are found.
+
+The codes 1, 2 and 4 are added when several of these issues happen, like 3
+when some journals have syntax errors and formatting changes others, or 6
+when '--fix' can't write some journals that formatting changes. The codes 64
+and 66 stop hledger-fmt before formatting, so they are not added to others.
+
 To disable colors in the output, set the environment variable NO_COLOR.
 ```
 

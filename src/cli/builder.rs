@@ -120,5 +120,23 @@ pub fn build() -> Command {
                 .help("Print version.")
                 .action(ArgAction::Version),
         )
-        .after_help("To disable colors in the output, set the environment variable NO_COLOR.")
+        .after_help(
+            "Exit codes:\n  \
+             0   The journals are formatted already, or formatting changes them and\n      \
+                 '--exit-zero-on-changes' is passed.\n  \
+             1   Some journals have syntax errors, so they can't be formatted.\n  \
+             2   Formatting changes some journals. With '--fix', they are written\n      \
+                 formatted, but the code is still 2, unless '--exit-zero-on-changes' is\n      \
+                 passed.\n  \
+             4   '--fix' can't write some formatted journals.\n  \
+             64  The arguments are wrong, like an unknown option, or '-' with files.\n  \
+             66  The paths passed don't exist or can't be read, or no journals are found.\n\
+             \n\
+             The codes 1, 2 and 4 are added when several of these issues happen, like 3\n\
+             when some journals have syntax errors and formatting changes others, or 6\n\
+             when '--fix' can't write some journals that formatting changes. The codes 64\n\
+             and 66 stop hledger-fmt before formatting, so they are not added to others.\n\
+             \n\
+             To disable colors in the output, set the environment variable NO_COLOR.",
+        )
 }
