@@ -7,9 +7,11 @@
 - Align amounts by their decimal marks like hledger reads them: the one
   declared by a `decimal-mark` directive, by the `commodity` directive of their
   commodity or by a `D` directive, and otherwise a period or a comma that
-  appears once in the number, even if three digits follow it. Before,
-  `9,999 JPY` was aligned like a number with decimals even with
-  `commodity 1,000. JPY`, and `JPY 9,999` like an integer (#79).
+  appears once in the number, even if three digits follow it. The CLI also
+  reads the `commodity` directives of the files included before the amounts by
+  `include` directives. Before, `9,999 JPY` was aligned like a number with
+  decimals even with `commodity 1,000. JPY`, and `JPY 9,999` like an integer
+  (#79).
 
 ## 2026-12-20 - [0.4.0]
 

@@ -7,7 +7,8 @@ mod tests;
 use crate::format;
 
 use crate::byte_str::ByteStr;
-use amounts::{split_amount_by_decimal_mark, DecimalMarks};
+use amounts::split_amount_by_decimal_mark;
+pub(crate) use amounts::DecimalMarks;
 use errors::SyntaxError;
 
 /// A journal file
@@ -290,6 +291,95 @@ pub(crate) trait JournalSink<'a> {
         first_entry_indent: u16,
         widths: EntryWidths,
     );
+
+    /// An `include` directive, with the path or glob pattern of the files
+    /// that it includes and the decimal marks declared before it, to which
+    /// the sink can add the ones declared by those files
+    #[inline]
+    fn include(&mut self, _files: &'a [u8], _decimal_marks: &mut DecimalMarks<'a>) {}
+
+    /// The end of the journal, with the decimal marks declared by its
+    /// directives
+    #[inline]
+    fn end(&mut self, _decimal_marks: &DecimalMarks<'a>) {}
+}
+
+/// Files included by `include` directives, which hledger reads as if their
+/// content were in the place of the directives, so the decimal marks declared
+/// by their `commodity` directives apply to the amounts after them
+#[cfg(feature = "cli")]
+pub(crate) trait IncludedFiles {
+    /// Declare the decimal marks declared by the `commodity` directives of
+    /// the files that an `include` directive includes, given their path or
+    /// glob pattern
+    fn declare_decimal_marks(&mut self, files: &[u8], decimal_marks: &mut DecimalMarks<'_>);
+}
+
+/// Declare the decimal marks declared by the `commodity` directives of an
+/// included journal, and of the files that it includes
+#[cfg(feature = "cli")]
+pub(crate) fn declare_included_decimal_marks(
+    included: &[u8],
+    included_files: &mut dyn IncludedFiles,
+    decimal_marks: &mut DecimalMarks<'_>,
+) {
+    let mut sink = IncludedJournalSink {
+        included_files,
+        decimal_marks,
+    };
+    // like for the formatted journal, syntax errors are reported only for it
+    let _ = parse_into(included, &mut sink);
+}
+
+/// Reads only the decimal marks declared by an included journal, for the
+/// journal that includes it
+#[cfg(feature = "cli")]
+struct IncludedJournalSink<'f, 'd, 'p> {
+    included_files: &'f mut dyn IncludedFiles,
+    /// Decimal marks of the journal that includes it
+    decimal_marks: &'d mut DecimalMarks<'p>,
+}
+
+#[cfg(feature = "cli")]
+impl<'a> JournalSink<'a> for IncludedJournalSink<'_, '_, '_> {
+    #[inline]
+    fn empty_line(&mut self) {}
+
+    #[inline]
+    fn single_line_comment(&mut self, _comment: IndentedComment<'a>) {}
+
+    #[inline]
+    fn multiline_comment(&mut self, _content: ByteStr<'a>, _ended: bool) {}
+
+    #[inline]
+    fn directives_group(
+        &mut self,
+        _nodes: &mut Vec<DirectiveNode<'a>>,
+        _max_name_content_len: u16,
+    ) {
+    }
+
+    #[inline]
+    fn transaction(
+        &mut self,
+        _title: TransactionTitle<'a>,
+        _title_comment: Option<InlineComment<'a>>,
+        _entries: &mut Vec<TransactionNode<'a>>,
+        _first_entry_indent: u16,
+        _widths: EntryWidths,
+    ) {
+    }
+
+    #[inline]
+    fn include(&mut self, files: &'a [u8], decimal_marks: &mut DecimalMarks<'a>) {
+        self.included_files
+            .declare_decimal_marks(files, decimal_marks);
+    }
+
+    #[inline]
+    fn end(&mut self, decimal_marks: &DecimalMarks<'a>) {
+        self.decimal_marks.declare_included(decimal_marks);
+    }
 }
 
 /// Store the nodes in a journal file
@@ -522,7 +612,7 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
         } else if let Some(name) = unsafe { maybe_start_with_directive(line) } {
             // a directive ends the current transaction
             save_transaction(&mut data, sink);
-            parse_directive(name, line, &mut data);
+            parse_directive(name, line, &mut data, sink);
         } else if line != b"comment" {
             // starts transaction
 
@@ -552,6 +642,7 @@ pub(crate) fn parse_into<'a, S: JournalSink<'a>>(
     } else {
         save_open_block(&mut data, sink);
     }
+    sink.end(&data.decimal_marks);
 
     Ok(())
 }
@@ -592,6 +683,7 @@ fn save_open_block<'a, S: JournalSink<'a>>(data: &mut ParserTempData<'a>, sink: 
     any(test, feature = "tracing"),
     tracing::instrument(
         level = "trace",
+        skip(sink),
         fields(
             line = %format!("{:?}", crate::tracing::Utf8Slice(line)),
             name = %format!("{:?}", crate::tracing::Utf8Slice(name)),
@@ -604,7 +696,12 @@ fn save_open_block<'a, S: JournalSink<'a>>(data: &mut ParserTempData<'a>, sink: 
         )
     )
 )]
-fn parse_directive<'a>(name: &'a [u8], line: &'a [u8], data: &mut ParserTempData<'a>) {
+fn parse_directive<'a, S: JournalSink<'a>>(
+    name: &'a [u8],
+    line: &'a [u8],
+    data: &mut ParserTempData<'a>,
+    sink: &mut S,
+) {
     let name_length = name.len();
     let line_length = line.len();
     let mut start = name_length;
@@ -647,7 +744,18 @@ fn parse_directive<'a>(name: &'a [u8], line: &'a [u8], data: &mut ParserTempData
     }
 
     let content = &line[start..content_end];
-    data.decimal_marks.read_directive(name, content);
+    if name == b"include" {
+        // hledger reads the files until a `;` comment, so they can have `#`
+        let files = &line[start..];
+        let files = memchr::memchr(b';', files).map_or(files, |comment| &files[..comment]);
+        let end = files
+            .iter()
+            .rposition(|byte| !byte.is_ascii_whitespace())
+            .map_or(0, |last| last + 1);
+        sink.include(&files[..end], &mut data.decimal_marks);
+    } else {
+        data.decimal_marks.read_directive(name, content);
+    }
     save_directive(ByteStr::from(name), ByteStr::from(content), comment, data);
 }
 

@@ -2,7 +2,7 @@
 //! to align them, which are known like hledger knows them: by the
 //! directives that declare them or by the numbers themselves.
 
-use crate::Vec;
+use crate::{Cow, Vec};
 
 /// Decimal marks declared by directives, which hledger uses to know if the
 /// separators of the numbers of the amounts that follow them are decimal
@@ -20,8 +20,9 @@ pub(crate) struct DecimalMarks<'a> {
     /// Decimal mark of the last `decimal-mark` directive
     all: Option<u8>,
     /// Decimal marks of the commodities, from the sample amounts of their
-    /// last `commodity` or `D` directive
-    commodities: Vec<(&'a [u8], u8)>,
+    /// last `commodity` directive or `format` subdirective, which can be in
+    /// included files
+    commodities: Vec<(Cow<'a, [u8]>, u8)>,
     /// Commodity and decimal mark of the last `D` directive, which are the
     /// commodity of amounts without it and the decimal mark of the rest
     default: Option<(&'a [u8], Option<u8>)>,
@@ -39,10 +40,9 @@ impl<'a> DecimalMarks<'a> {
             b"commodity" => self.read_sample_amount(content),
             b"D" => {
                 if let Some(amount) = parse_amount(content) {
-                    let mark = inferred_decimal_mark(&content[amount.number.clone()]);
+                    let mark = inferred_decimal_mark(&content[amount.number]);
                     self.default = Some((amount.commodity, mark));
                 }
-                self.read_sample_amount(content);
             }
             _ => {}
         }
@@ -72,19 +72,35 @@ impl<'a> DecimalMarks<'a> {
         self.read_sample_amount(&format[start..end]);
     }
 
+    /// Declare the decimal marks declared by the `commodity` directives of
+    /// an included journal, as hledger declares them in the journal that
+    /// includes it
+    #[cfg(feature = "cli")]
+    pub(super) fn declare_included(&mut self, included: &DecimalMarks) {
+        for (commodity, mark) in &included.commodities {
+            self.declare(Cow::Owned(commodity.to_vec()), *mark);
+        }
+    }
+
     /// Read the decimal mark of a sample amount of a commodity
     fn read_sample_amount(&mut self, sample: &'a [u8]) {
         if let Some(amount) = parse_amount(sample) {
             if let Some(mark) = inferred_decimal_mark(&sample[amount.number]) {
-                match self
-                    .commodities
-                    .iter_mut()
-                    .find(|(commodity, _)| *commodity == amount.commodity)
-                {
-                    Some(declared) => declared.1 = mark,
-                    None => self.commodities.push((amount.commodity, mark)),
-                }
+                self.declare(Cow::Borrowed(amount.commodity), mark);
             }
+        }
+    }
+
+    /// Declare the decimal mark of a commodity, replacing the one declared
+    /// before
+    fn declare(&mut self, commodity: Cow<'a, [u8]>, mark: u8) {
+        match self
+            .commodities
+            .iter_mut()
+            .find(|(declared, _)| *declared == commodity)
+        {
+            Some(declared) => declared.1 = mark,
+            None => self.commodities.push((commodity, mark)),
         }
     }
 
@@ -108,7 +124,7 @@ impl<'a> DecimalMarks<'a> {
         let declared = self
             .commodities
             .iter()
-            .find(|(declared, _)| *declared == commodity)
+            .find(|(declared, _)| **declared == *commodity)
             .map(|(_, mark)| *mark)
             .or_else(|| self.default.and_then(|(_, mark)| mark));
         match declared {
@@ -809,6 +825,222 @@ mod tests {
             ),
             (
                 "commodity 1.000,00 EUR\nD 1,000.00 USD",
+                "1.000,00 JPY",
+                "1.000",
+                ",00 JPY",
+            ),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "9,999 JPY",
+                "9,999",
+                " JPY",
+            ),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "JPY 9,999",
+                "JPY 9,999",
+                "",
+            ),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "-9,999 JPY",
+                "-9,999",
+                " JPY",
+            ),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "JPY -9,999",
+                "JPY -9,999",
+                "",
+            ),
+            ("D 1.000,00 EUR\nD 1,000.00 USD", "9,999", "9,999", ""),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "1,000.00 JPY",
+                "1,000",
+                ".00 JPY",
+            ),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "1.000,00 EUR",
+                "1.000",
+                ",00 EUR",
+            ),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "1,999,999 JPY",
+                "1,999,999",
+                " JPY",
+            ),
+            ("D 1.000,00 EUR\nD 1,000.00 USD", "$1,234", "$1,234", ""),
+            ("D 1.000,00 EUR\nD 1,000.00 USD", "$1,234.5", "$1,234", ".5"),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "9.999 EUR",
+                "9",
+                ".999 EUR",
+            ),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "EUR 1.234",
+                "EUR 1",
+                ".234",
+            ),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "\"A B\" 1,000",
+                "\"A B\" 1,000",
+                "",
+            ),
+            ("D 1.000,00 EUR\nD 1,000.00 USD", "0.5 USD", "0", ".5 USD"),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "1 000,00 EUR",
+                "1 000",
+                ",00 EUR",
+            ),
+            ("D 1.000,00 EUR\nD 1,000.00 USD", "0,5 JPY", "0,5", " JPY"),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "0,5555 JPY",
+                "0,5555",
+                " JPY",
+            ),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "1 000 JPY",
+                "1 000",
+                " JPY",
+            ),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "1 000.5 JPY",
+                "1 000",
+                ".5 JPY",
+            ),
+            ("D 1.000,00 EUR\nD 1,000.00 USD", "0.5 EUR", "0", ".5 EUR"),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "1,000.00 EUR",
+                "1,000",
+                ".00 EUR",
+            ),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "1,999,999 EUR",
+                "1,999,999",
+                " EUR",
+            ),
+            (
+                "D 1.000,00 EUR\nD 1,000.00 USD",
+                "1.000,00 JPY",
+                "1.000",
+                ",00 JPY",
+            ),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "9,999 JPY",
+                "9",
+                ",999 JPY",
+            ),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "JPY 9,999",
+                "JPY 9",
+                ",999",
+            ),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "-9,999 JPY",
+                "-9",
+                ",999 JPY",
+            ),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "JPY -9,999",
+                "JPY -9",
+                ",999",
+            ),
+            ("D 1,000.00 USD\nD 1.000,00 EUR", "9,999", "9", ",999"),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "1,000.00 JPY",
+                "1,000",
+                ".00 JPY",
+            ),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "1.000,00 EUR",
+                "1.000",
+                ",00 EUR",
+            ),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "1,999,999 JPY",
+                "1,999,999",
+                " JPY",
+            ),
+            ("D 1,000.00 USD\nD 1.000,00 EUR", "$1,234", "$1", ",234"),
+            ("D 1,000.00 USD\nD 1.000,00 EUR", "$1,234.5", "$1,234", ".5"),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "9.999 EUR",
+                "9.999",
+                " EUR",
+            ),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "EUR 1.234",
+                "EUR 1.234",
+                "",
+            ),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "\"A B\" 1,000",
+                "\"A B\" 1",
+                ",000",
+            ),
+            ("D 1,000.00 USD\nD 1.000,00 EUR", "0.5 USD", "0.5", " USD"),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "1 000,00 EUR",
+                "1 000",
+                ",00 EUR",
+            ),
+            ("D 1,000.00 USD\nD 1.000,00 EUR", "0,5 JPY", "0", ",5 JPY"),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "0,5555 JPY",
+                "0",
+                ",5555 JPY",
+            ),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "1 000 JPY",
+                "1 000",
+                " JPY",
+            ),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "1 000.5 JPY",
+                "1 000",
+                ".5 JPY",
+            ),
+            ("D 1,000.00 USD\nD 1.000,00 EUR", "0.5 EUR", "0.5", " EUR"),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "1,000.00 EUR",
+                "1,000",
+                ".00 EUR",
+            ),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
+                "1,999,999 EUR",
+                "1,999,999",
+                " EUR",
+            ),
+            (
+                "D 1,000.00 USD\nD 1.000,00 EUR",
                 "1.000,00 JPY",
                 "1.000",
                 ",00 JPY",

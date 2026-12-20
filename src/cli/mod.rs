@@ -2,6 +2,7 @@
 pub mod builder;
 #[cfg(feature = "gitignore")]
 mod gitignore;
+mod includes;
 #[cfg(test)]
 mod tests;
 
@@ -83,7 +84,11 @@ pub fn run(cmd: clap::Command) -> i32 {
 
         let opts =
             crate::formatter::FormatJournalOptions::new().with_estimated_length(content.len());
-        let formatted = match crate::formatter::format_bytes_if_changed(&content, &opts) {
+        // the files included by the journal declare decimal marks too
+        let mut includes = includes::Includes::new(&file);
+        let result =
+            crate::formatter::format_bytes_if_changed(&content, &opts, Some(&mut includes));
+        let formatted = match result {
             Ok(formatted) => formatted,
             Err(e) => {
                 if !something_printed {

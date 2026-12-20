@@ -162,6 +162,154 @@ fn no_diff_prints_formatted_content() {
     );
 }
 
+/// Transactions whose amounts are aligned by their decimal marks, which
+/// depend on the `commodity` directives of the files included before them
+const TRANSACTION_WITH_DECIMAL_MARKS: &str = "
+2025-01-01 cash
+    a  100.50 EUR
+    b  9,999 JPY
+";
+
+/// The decimal marks declared by the `commodity` directives of included
+/// files apply to the amounts after them, like for hledger, but not the ones
+/// declared by their `decimal-mark` and `D` directives
+#[test]
+fn decimal_marks_declared_by_included_files() {
+    let dir = tempdir();
+    let commodities = dir.path().join("commodities");
+    std::fs::create_dir_all(commodities.join("yen")).unwrap();
+    std::fs::write(
+        commodities.join("all.journal"),
+        "include yen/*.journal\ndecimal-mark ,\nD 1.000,00 EUR\n",
+    )
+    .unwrap();
+    std::fs::write(
+        commodities.join("yen").join("jpy.journal"),
+        "commodity 1,000. JPY\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("main.journal"),
+        format!("include commodities/all.journal\n{TRANSACTION_WITH_DECIMAL_MARKS}"),
+    )
+    .unwrap();
+
+    let output = init_cmd(&dir)
+        .arg("--no-diff")
+        .arg("main.journal")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "include commodities/all.journal
+
+2025-01-01 cash
+    a    100.50 EUR
+    b  9,999 JPY
+"
+    );
+}
+
+/// Included files that include the files that include them are skipped, and
+/// the files included after the amounts or missing don't change them
+#[test]
+fn included_files_that_include_themselves() {
+    let dir = tempdir();
+    std::fs::write(
+        dir.path().join("a.journal"),
+        "include main.journal\ncommodity 1,000. JPY\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("b.journal"), "commodity 1.000,00 JPY\n").unwrap();
+    std::fs::write(
+        dir.path().join("main.journal"),
+        format!(
+            "include missing.journal\ninclude a.journal\n{TRANSACTION_WITH_DECIMAL_MARKS}\n\
+             include b.journal\n"
+        ),
+    )
+    .unwrap();
+
+    let output = init_cmd(&dir)
+        .arg("--no-diff")
+        .arg("main.journal")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "include missing.journal
+include a.journal
+
+2025-01-01 cash
+    a    100.50 EUR
+    b  9,999 JPY
+
+include b.journal
+"
+    );
+}
+
+/// Files that include each other, which is a cycle for hledger, are not read
+/// in all their orders, which would take too long
+#[test]
+fn files_that_include_each_other() {
+    let dir = tempdir();
+    for i in 0..12 {
+        std::fs::write(
+            dir.path().join(format!("{i:02}.journal")),
+            "include *.journal\ncommodity 1,000. JPY\n",
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        dir.path().join("main.journal"),
+        format!("include *.journal\n{TRANSACTION_WITH_DECIMAL_MARKS}"),
+    )
+    .unwrap();
+
+    let output = init_cmd(&dir)
+        .arg("--no-diff")
+        .arg("main.journal")
+        .timeout(std::time::Duration::from_secs(10))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "include *.journal
+
+2025-01-01 cash
+    a    100.50 EUR
+    b  9,999 JPY
+"
+    );
+}
+
+/// The paths of the `include` directives of STDIN are relative to the
+/// current directory
+#[test]
+fn files_included_by_stdin() {
+    let dir = tempdir();
+    std::fs::write(dir.path().join("jpy.journal"), "commodity 1,000. JPY\n").unwrap();
+
+    let output = init_cmd(&dir)
+        .arg("--no-diff")
+        .arg("-")
+        .write_stdin(format!(
+            "include *.journal\n{TRANSACTION_WITH_DECIMAL_MARKS}"
+        ))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "include *.journal
+
+2025-01-01 cash
+    a    100.50 EUR
+    b  9,999 JPY
+"
+    );
+}
+
 /// `--no-diff` + `--exit-zero-on-changes`.
 #[test]
 fn no_diff_and_exit_zero_on_changes() {
