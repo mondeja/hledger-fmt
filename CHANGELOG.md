@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## Unreleased - [0.4.0]
+## 2026-12-20 - [0.4.0]
 
 This release can affect how your transaction titles and its comments are formatted,
 to be more aligned how hledger formats them. No big breaking changes are expected.
@@ -317,7 +317,7 @@ change about 7 times as fast.
 
 First beta release
 
-[0.4.0]: https://github.com/mondeja/hledger-fmt/compare/v0.3.10...master
+[0.4.0]: https://github.com/mondeja/hledger-fmt/compare/v0.3.10...v0.4.0
 [0.3.10]: https://github.com/mondeja/hledger-fmt/compare/v0.3.9...v0.3.10
 [0.3.9]: https://github.com/mondeja/hledger-fmt/compare/v0.3.8...v0.3.9
 [0.3.8]: https://github.com/mondeja/hledger-fmt/compare/v0.3.7...v0.3.8

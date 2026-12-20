@@ -52,7 +52,7 @@ Use it with [pre-commit] by adding the hook to your _.pre-commit-config.yaml_:
 ```yaml
 repos:
   - repo: https://github.com/mondeja/hledger-fmt
-    rev: v0.3.10
+    rev: v0.4.0
     hooks:
       # id: hledger-fmt       # Use this id to format files in place
       - id: hledger-fmt-check # Use this id to check files without formatting
@@ -118,7 +118,7 @@ following to your _Cargo.toml_:
 
 ```toml
 [dependencies]
-hledger-fmt = { version = "0.3", default-features = false, features = ["std"] }
+hledger-fmt = { version = "0.4", default-features = false, features = ["std"] }
 ```
 
 ## Usage
