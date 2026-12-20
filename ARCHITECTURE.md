@@ -100,8 +100,10 @@ byte buffer.
 6. `parse_entry_value` splits the value into up to three amounts and two
    separators with a phase machine (commodity before, number, commodity after,
    separator). The third amount takes the rest of the value, so unexpected
-   content is never lost. `split_value_in_before_decimals_after_decimals`
-   splits each amount by its decimals.
+   content is never lost. `split_amount_by_decimal_mark` (`src/parser/amounts.rs`)
+   splits each amount by its decimal mark, known like hledger knows it: the
+   one declared by the `decimal-mark`, `commodity` and `D` directives read
+   before, or otherwise inferred from the separators of the number.
 
 Error handling is incremental: the parser reports the first syntax issue with
 line/column metadata (`errors::SyntaxError`), and the partially formatted

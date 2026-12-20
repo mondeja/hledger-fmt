@@ -789,6 +789,85 @@ fn transaction_title_normalized_aligns_entry_comments() {
     );
 }
 
+// https://github.com/mondeja/hledger-fmt/issues/79
+#[test]
+fn decimal_marks_declared_by_commodity_directives() {
+    // hledger reads `9,999 JPY` as 9999, as the decimal mark of JPY is `.`
+    assert_format(
+        r#"commodity 1,000. JPY
+commodity 1,000.00 PLN
+commodity 1,000.00 EUR
+
+2025-01-01 cash
+    assets:cash:EUR  100.50 EUR
+    assets:cash:JPY  9,999 JPY
+    assets:cash:PLN  100.50 PLN
+"#,
+        r#"commodity 1,000. JPY
+commodity 1,000.00 PLN
+commodity 1,000.00 EUR
+
+2025-01-01 cash
+    assets:cash:EUR    100.50 EUR
+    assets:cash:JPY  9,999 JPY
+    assets:cash:PLN    100.50 PLN
+"#,
+    );
+}
+
+#[test]
+fn decimal_marks_without_directives() {
+    // like hledger, a period or a comma once is the decimal mark, even if
+    // three digits follow it, wherever the commodity is
+    assert_format(
+        r#"2025-01-01 cash
+    assets:cash:EUR  100.50 EUR
+    assets:cash:JPY  9,999 JPY
+    assets:cash:USD  USD 9,999
+"#,
+        r#"2025-01-01 cash
+    assets:cash:EUR    100.50 EUR
+    assets:cash:JPY      9,999 JPY
+    assets:cash:USD  USD 9,999
+"#,
+    );
+}
+
+#[test]
+fn decimal_marks_declared_by_decimal_mark_and_default_commodity_directives() {
+    assert_format(
+        r#"decimal-mark .
+
+2025-01-01 cash
+    assets:cash:EUR  100.50 EUR
+    assets:cash:JPY  9,999 JPY
+"#,
+        r#"decimal-mark .
+
+2025-01-01 cash
+    assets:cash:EUR    100.50 EUR
+    assets:cash:JPY  9,999 JPY
+"#,
+    );
+
+    // the decimal mark of the `D` directive is the one of the amounts
+    // without commodity and of the rest when they have a separator once
+    assert_format(
+        r#"D 1.000,00 EUR
+
+2025-01-01 cash
+    assets:cash:EUR  100,50
+    assets:cash:JPY  9.999 JPY
+"#,
+        r#"D 1.000,00 EUR
+
+2025-01-01 cash
+    assets:cash:EUR    100,50
+    assets:cash:JPY  9.999 JPY
+"#,
+    );
+}
+
 // https://github.com/mondeja/hledger-fmt/issues/32
 #[test]
 fn transaction_with_multiple_currency_formatting() {

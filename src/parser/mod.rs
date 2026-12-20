@@ -1,11 +1,13 @@
 use crate::Vec;
 
+mod amounts;
 pub mod errors;
 #[cfg(test)]
 mod tests;
 use crate::format;
 
 use crate::byte_str::ByteStr;
+use amounts::{split_amount_by_decimal_mark, DecimalMarks};
 use errors::SyntaxError;
 
 /// A journal file
@@ -259,6 +261,8 @@ struct ParserTempData<'a> {
     first_entry_indent: u16,
     /// Maximum widths of the parts of the entries, to align them
     entry_widths: EntryWidths,
+    /// Decimal marks declared by the directives read
+    decimal_marks: DecimalMarks<'a>,
 }
 
 impl<'a> ParserTempData<'a> {
@@ -642,9 +646,9 @@ fn parse_directive<'a>(name: &'a [u8], line: &'a [u8], data: &mut ParserTempData
         comment = parse_inline_comment(line, line_length, comment_colno_padding, None);
     }
 
-    let name = ByteStr::from(name);
-    let content = ByteStr::from(&line[start..content_end]);
-    save_directive(name, content, comment, data);
+    let content = &line[start..content_end];
+    data.decimal_marks.read_directive(name, content);
+    save_directive(ByteStr::from(name), ByteStr::from(content), comment, data);
 }
 
 #[cfg_attr(
@@ -788,6 +792,20 @@ fn parse_single_line_comment_or_subdirective<'a, S: JournalSink<'a>>(
                 .push(DirectiveNode::SingleLineComment(comment));
         }
     } else if is_subdirective {
+        // the `format` subdirective of a `commodity` directive declares its
+        // decimal mark
+        let last_directive = data
+            .directives_group_nodes
+            .iter()
+            .rev()
+            .find_map(|node| match node {
+                DirectiveNode::Directive(directive) => Some(&directive.name[..]),
+                _ => None,
+            });
+        if last_directive == Some(b"commodity") {
+            data.decimal_marks
+                .read_format_subdirective(&line[content_start..end]);
+        }
         data.directives_group_nodes
             .push(DirectiveNode::Subdirective(content));
     }
@@ -930,7 +948,7 @@ fn parse_transaction_entry<'a>(line: &'a [u8], data: &mut ParserTempData<'a>) {
     let EntryValue {
         amounts,
         separators,
-    } = parse_entry_value(entry_value);
+    } = parse_entry_value(entry_value, &data.decimal_marks);
     // in ASCII, the most common case, characters are bytes, so the name and
     // the value don't need their characters counted
     let ascii = line[entry_name_start..entry_value_end].is_ascii();
@@ -1561,7 +1579,10 @@ const fn is_separator_char(c: u8) -> bool {
 
 /// Split an entry value in up to three amounts, the separators between them,
 /// and each amount in the part before its decimals and the rest.
-pub(crate) fn parse_entry_value(value: &[u8]) -> EntryValue<'_> {
+pub(crate) fn parse_entry_value<'v>(
+    value: &'v [u8],
+    decimal_marks: &DecimalMarks,
+) -> EntryValue<'v> {
     use EntryValuePhase::*;
 
     let mut amounts = [Span::default(); 3];
@@ -1667,179 +1688,12 @@ pub(crate) fn parse_entry_value(value: &[u8]) -> EntryValue<'_> {
     EntryValue {
         amounts: amounts.map(|span| {
             let (before_decimals, after_decimals) =
-                split_value_in_before_decimals_after_decimals(&value[span.start..span.end]);
+                split_amount_by_decimal_mark(&value[span.start..span.end], decimal_marks);
             EntryAmount {
                 before_decimals: ByteStr::from(before_decimals),
                 after_decimals: ByteStr::from(after_decimals),
             }
         }),
         separators: separators.map(|span| ByteStr::from(&value[span.start..span.end])),
-    }
-}
-
-#[inline(always)]
-fn split_value_in_before_decimals_after_decimals(value: &[u8]) -> (&[u8], &[u8]) {
-    // Use memchr2 for faster decimal point search (rightmost position)
-    if let Some(pos) = memchr::memrchr2(b'.', b',', value) {
-        let after = &value[pos + 1..];
-        // Fast path: check for thousands separator (3 digits after decimal)
-        // Use unsafe for faster bounds-checked access since we know the length
-        if after.len() == 3
-            && unsafe {
-                after.get_unchecked(0).is_ascii_digit()
-                    && after.get_unchecked(1).is_ascii_digit()
-                    && after.get_unchecked(2).is_ascii_digit()
-            }
-        {
-            return (value, &[]);
-        }
-        let before = &value[..pos];
-        let after = &value[pos..];
-        return (before, after);
-    }
-
-    // Find the first non-numeric character using iterator
-    let idx = value
-        .iter()
-        .position(|&c| !(c.is_ascii_digit() || c == b',' || c == b'.' || c == b'-' || c == b'+'))
-        .unwrap_or(value.len());
-
-    let (before, after) = value.split_at(idx);
-    if before.is_empty() && !after.is_empty() {
-        // SAFETY: We just checked that after is not empty
-        if unsafe { *after.get_unchecked(after.len() - 1) }.is_ascii_digit() {
-            // case $-1
-            (after, before)
-        } else {
-            // case $453534€
-            let trailing_non_digits = after
-                .iter()
-                .rev()
-                .position(|&c| c.is_ascii_digit())
-                .unwrap_or(after.len());
-            let (before, after) = value.split_at(value.len() - trailing_non_digits);
-            (before, after)
-        }
-    } else {
-        (before, after)
-    }
-}
-
-#[cfg(test)]
-mod test {
-    use super::{parse_entry_value, split_value_in_before_decimals_after_decimals};
-
-    #[test]
-    fn test_split_value_in_before_decimals_after_decimals() {
-        let (before, after) = split_value_in_before_decimals_after_decimals("1000.50€".as_bytes());
-        assert_eq!(before, b"1000");
-        assert_eq!(after, ".50€".as_bytes());
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"2000,75 USD");
-        assert_eq!(before, b"2000");
-        assert_eq!(after, b",75 USD");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"3000 JPY");
-        assert_eq!(before, b"3000");
-        assert_eq!(after, b" JPY");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"4000");
-        assert_eq!(before, b"4000");
-        assert_eq!(after, b"");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"4000.");
-        assert_eq!(before, b"4000");
-        assert_eq!(after, b".");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"5,000");
-        assert_eq!(before, b"5,000");
-        assert_eq!(after, b"");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals("$-1".as_bytes());
-        assert_eq!(before, "$-1".as_bytes());
-        assert_eq!(after, b"");
-
-        let (before, after) =
-            split_value_in_before_decimals_after_decimals("$-100000000000,000000000".as_bytes());
-        assert_eq!(before, "$-100000000000".as_bytes());
-        assert_eq!(after, b",000000000");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals("100€".as_bytes());
-        assert_eq!(before, b"100");
-        assert_eq!(after, "€".as_bytes());
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"0 gold");
-        assert_eq!(before, b"0");
-        assert_eq!(after, b" gold");
-
-        let (before, after) =
-            split_value_in_before_decimals_after_decimals(b"0 \"Chocolate Frogs\"");
-        assert_eq!(before, b"0");
-        assert_eq!(after, b" \"Chocolate Frogs\"");
-
-        let (before, after) =
-            split_value_in_before_decimals_after_decimals("$56424324€".as_bytes());
-        assert_eq!(before, "$56424324".as_bytes());
-        assert_eq!(after, "€".as_bytes());
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"-10 gold");
-        assert_eq!(before, b"-10");
-        assert_eq!(after, b" gold");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals(b"2.0 AAAA");
-        assert_eq!(before, b"2");
-        assert_eq!(after, b".0 AAAA");
-
-        let (before, after) = split_value_in_before_decimals_after_decimals("$1.50".as_bytes());
-        assert_eq!(before, "$1".as_bytes());
-        assert_eq!(after, b".50");
-    }
-
-    #[test]
-    fn test_entry_value_parser_stock_lot() {
-        let p = parse_entry_value("0.0 AAAA  =  2.0 AAAA  @   $1.50".as_bytes());
-
-        assert_eq!(p.amounts[0].before_decimals, "0".as_bytes().into());
-        assert_eq!(p.amounts[0].after_decimals, ".0 AAAA".as_bytes().into());
-        assert_eq!(p.separators[0], "=".as_bytes().into());
-        assert_eq!(p.amounts[1].before_decimals, "2".as_bytes().into());
-        assert_eq!(p.amounts[1].after_decimals, ".0 AAAA".as_bytes().into());
-        assert_eq!(p.separators[1], "@".as_bytes().into());
-        assert_eq!(p.amounts[2].before_decimals, "$1".as_bytes().into());
-        assert_eq!(p.amounts[2].after_decimals, ".50".as_bytes().into());
-    }
-
-    #[test]
-    fn test_entry_value_parser_chocolate_balance() {
-        let p = parse_entry_value(br#"0 "Chocolate Frogs"  =       3 "Chocolate Frogs""#);
-
-        assert_eq!(p.amounts[0].before_decimals, "0".as_bytes().into());
-        assert_eq!(
-            p.amounts[0].after_decimals,
-            " \"Chocolate Frogs\"".as_bytes().into()
-        );
-        assert_eq!(p.separators[0], "=".as_bytes().into());
-        assert_eq!(p.amounts[1].before_decimals, "3".as_bytes().into());
-        assert_eq!(
-            p.amounts[1].after_decimals,
-            " \"Chocolate Frogs\"".as_bytes().into()
-        );
-        assert_eq!(p.separators[1], "".as_bytes().into());
-        assert_eq!(p.amounts[2].before_decimals, "".as_bytes().into());
-        assert_eq!(p.amounts[2].after_decimals, "".as_bytes().into());
-    }
-
-    #[test]
-    fn test_entry_value_parser_third_part_with_extra_spaces() {
-        let p = parse_entry_value(b"1 USD  @   $1.50   ");
-
-        assert_eq!(p.amounts[0].before_decimals, "1".as_bytes().into());
-        assert_eq!(p.amounts[0].after_decimals, " USD".as_bytes().into());
-        assert_eq!(p.separators[0], "@".as_bytes().into());
-        assert_eq!(p.amounts[1].before_decimals, "$1".as_bytes().into());
-        assert_eq!(p.amounts[1].after_decimals, ".50".as_bytes().into());
-        assert_eq!(p.separators[1], "".as_bytes().into());
-        assert_eq!(p.amounts[2].before_decimals, "".as_bytes().into());
-        assert_eq!(p.amounts[2].after_decimals, "".as_bytes().into());
     }
 }
