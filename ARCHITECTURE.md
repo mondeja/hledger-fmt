@@ -151,6 +151,16 @@ re-scans slices to compute display widths.
   handles input discovery (walking directories with the entry types of the
   directory listing), diffing, writing the formatted output as bytes and exit
   codes.
+- **Configuration (`src/config.rs`)** – the `env_config!` macro of
+  `src/lib.rs` reads the configuration environment variables,
+  `HLEDGER_FMT_ENTRY_SPACING` and `HLEDGER_FMT_END_OF_LINE`, at compile time
+  and, with the `env` feature, at run time, which takes precedence.
+  `src/config.rs` checks their values: the build script includes it to make
+  the build fail with invalid values, and the CLI uses it to exit with code 64
+  when they are read at run time, unless the `--entry-spacing` and
+  `--end-of-line` options replace them. The library uses 2 spaces between
+  entry columns at least, as hledger needs them between account names and
+  amounts.
 - **Diffs (`src/diff.rs`, `diff` feature)** – as formatting only changes
   whitespace and keeps the lines that are not blank in the same order, the
   lines of a journal and its formatted content are aligned in one pass,
