@@ -183,9 +183,10 @@ fn decimal_marks_declared_by_included_files() {
         "include yen/*.journal\ndecimal-mark ,\nD 1.000,00 EUR\n",
     )
     .unwrap();
+    // with a byte order mark, which hledger ignores
     std::fs::write(
         commodities.join("yen").join("jpy.journal"),
-        "commodity 1,000. JPY\n",
+        "\u{feff}commodity 1,000. JPY\n",
     )
     .unwrap();
     std::fs::write(

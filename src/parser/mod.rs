@@ -1,14 +1,14 @@
 use crate::Vec;
 
-mod amounts;
+mod amount;
 pub mod errors;
 #[cfg(test)]
 mod tests;
 use crate::format;
 
 use crate::byte_str::ByteStr;
-use amounts::split_amount_by_decimal_mark;
-pub(crate) use amounts::DecimalMarks;
+use amount::split_amount_by_decimal_mark;
+pub(crate) use amount::DecimalMarks;
 use errors::SyntaxError;
 
 /// A journal file

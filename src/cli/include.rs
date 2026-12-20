@@ -83,9 +83,11 @@ impl IncludedFiles for Includes<'_> {
             let Ok(content) = std::fs::read(&path) else {
                 continue;
             };
+            // hledger ignores the byte order mark of UTF-8
+            let content = content.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&content);
             self.dir = Some(parent_dir(&canonical));
             self.including.push(canonical);
-            declare_included_decimal_marks(&content, self, decimal_marks);
+            declare_included_decimal_marks(content, self, decimal_marks);
             self.including.pop();
             self.dir = Some(dir.clone());
         }

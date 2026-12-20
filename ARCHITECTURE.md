@@ -102,7 +102,7 @@ copied.
 6. `parse_entry_value` splits the value into up to three amounts and two
    separators with a phase machine (commodity before, number, commodity after,
    separator). The third amount takes the rest of the value, so unexpected
-   content is never lost. `split_amount_by_decimal_mark` (`src/parser/amounts.rs`)
+   content is never lost. `split_amount_by_decimal_mark` (`src/parser/amount.rs`)
    splits each amount by its decimal mark, known like hledger knows it: the
    one declared by the `decimal-mark`, `commodity` and `D` directives read
    before, including the `commodity` directives of the files included before
@@ -146,7 +146,7 @@ re-scans slices to compute display widths.
   handles input discovery (walking directories with the entry types of the
   directory listing), diffing, writing the formatted output as bytes and exit
   codes.
-- **Included files (`src/cli/includes.rs`)** – when the parser reads an
+- **Included files (`src/cli/include.rs`)** – when the parser reads an
   `include` directive, the sink of the CLI finds the included files like
   hledger 2.0 does: relative to the directory of the including file, expanding
   `~`, skipping files of other formats by their prefix or extension and the

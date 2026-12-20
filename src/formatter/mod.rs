@@ -151,8 +151,8 @@ struct Unchanged<'c> {
 struct FormatterSink<'c> {
     buffer: Vec<u8>,
     entry_spacing: usize,
-    /// The content while it is the same as the formatted content, if checking
-    /// it. The buffer only keeps the formatted content not compared yet.
+    /// The content while it's the same as the formatted content, if checking it.
+    /// The buffer only keeps the formatted content not compared yet.
     unchanged: Option<Unchanged<'c>>,
     /// Estimated length of the formatted content
     estimated_length: usize,
