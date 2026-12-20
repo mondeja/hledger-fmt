@@ -520,18 +520,13 @@ pub(crate) fn parse_into_with<'a, S: JournalSink<'a>>(
     let mut byteno = 0;
     let bytes_length = bytes.len();
     while byteno < bytes_length {
-        let newline_pos = memchr::memchr(b'\n', &bytes[byteno..]);
-
-        let line_end_including_newline = match newline_pos {
-            Some(pos) => byteno + pos + 1,
-            None => bytes_length, // last line without newline
-        };
+        let (mut line_end, line_end_including_newline) =
+            match memchr::memchr(b'\n', &bytes[byteno..]) {
+                Some(pos) => (byteno + pos, byteno + pos + 1),
+                None => (bytes_length, bytes_length), // last line without newline
+            };
         // carriage returns at the end of lines are part of the line ending
         // (CRLF) or whitespace for hledger, so they are not part of the line
-        let mut line_end = match newline_pos {
-            Some(pos) => byteno + pos,
-            None => bytes_length,
-        };
         while line_end > byteno && *unsafe { bytes.get_unchecked(line_end - 1) } == b'\r' {
             line_end -= 1;
         }
