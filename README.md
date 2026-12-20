@@ -175,7 +175,7 @@ Options:
           Don't print diff between original and formatted files, but formatted content instead.
 
       --exit-zero-on-changes
-          Exit with code 0, even if files have been formatted.
+          Don't add the code 2 to the exit code when formatting changes some journals.
 
   -h, --help
           Print help.

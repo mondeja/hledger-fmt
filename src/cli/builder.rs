@@ -89,7 +89,7 @@ pub fn build() -> Command {
     let cmd = cmd.arg(
         Arg::new("exit-zero-on-changes")
             .long("exit-zero-on-changes")
-            .help("Exit with code 0, even if files have been formatted.")
+            .help("Don't add the code 2 to the exit code when formatting changes some journals.")
             .action(ArgAction::SetTrue),
     );
 

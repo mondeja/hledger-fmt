@@ -9,16 +9,7 @@ authors = ["Álvaro Mondéjar Rubio"]
 license = "MIT"
 keywords = ["hledger", "journal", "formatter", "accounting"]
 categories = ["command-line-utilities", "finance", "value-formatting"]
-exclude = [
-  ".editorconfig",
-  ".github",
-  "fuzz",
-  ".pre-commit-config.yaml",
-  ".pre-commit-hooks.yaml",
-  ".markdown-link-check.json",
-  ".gitignore",
-  ".vscode",
-]
+include = ["src/**/*.rs", "build.rs", "README.md", "LICENSE", "CHANGELOG.md"]
 
 [[bin]]
 name = "hledger-fmt"
