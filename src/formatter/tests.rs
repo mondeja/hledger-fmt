@@ -2,7 +2,6 @@ use crate::{
     formatter::{format_bytes, format_bytes_if_changed, format_content, FormatJournalOptions},
     parser::{parse_content, DecimalMarks},
 };
-use similar::{ChangeTag, TextDiff};
 
 /// Add a newline to the end of the string if it doesn't have one.
 ///
@@ -26,19 +25,17 @@ fn assert_raw_format(content: &str, expected: &str) {
     );
     let formatted = String::from_utf8_lossy(&buffer).to_string();
     assert_eq!(formatted, expected, "{}", {
-        let expected_as_string = expected.to_string();
-        let diff = TextDiff::from_lines(&expected_as_string, &formatted);
-
         let mut lines = String::from("\n");
-        for change in diff.iter_all_changes() {
-            let line = match change.tag() {
-                ChangeTag::Delete => format!("- {}", change),
-                ChangeTag::Insert => format!("+ {}", change),
-                ChangeTag::Equal => format!("  {}", change),
-            };
-            lines.push_str(&line);
-        }
-
+        crate::diff::diff_lines::<()>(expected.as_bytes(), formatted.as_bytes(), |change, line| {
+            lines.push(change.sign() as char);
+            lines.push(' ');
+            lines.push_str(&String::from_utf8_lossy(line));
+            if !lines.ends_with('\n') {
+                lines.push('\n');
+            }
+            Ok(())
+        })
+        .unwrap();
         lines
     });
 }

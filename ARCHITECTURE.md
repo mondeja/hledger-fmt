@@ -146,6 +146,13 @@ re-scans slices to compute display widths.
   handles input discovery (walking directories with the entry types of the
   directory listing), diffing, writing the formatted output as bytes and exit
   codes.
+- **Diffs (`src/diff.rs`, `diff` feature)** – as formatting only changes
+  whitespace and keeps the lines that are not blank in the same order, the
+  lines of a journal and its formatted content are aligned in one pass,
+  pairing in order the lines that are not blank and the blank lines between
+  them, instead of searching for the shortest diff. The CLI prints all the
+  lines, each one after the sign of its change, and the consecutive changes
+  as their deleted lines before their inserted lines.
 - **Included files (`src/cli/include.rs`)** – when the parser reads an
   `include` directive, the sink of the CLI finds the included files like
   hledger 2.0 does: relative to the directory of the including file, expanding

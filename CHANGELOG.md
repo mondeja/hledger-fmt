@@ -9,6 +9,13 @@
   journals that include them, and the `commodity` directives of included
   files.
 
+### Enhancements
+
+- Print diffs without the `similar` library, which was half of the size of
+  the binaries, aligning the lines of the journals and their formatted
+  contents in one pass, as formatting only changes whitespace. Diffs are
+  printed about 6 times as fast using less than half the memory.
+
 ## 2026-12-20 - [0.4.0]
 
 This release can affect how your transaction titles and its comments are formatted,

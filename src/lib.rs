@@ -19,6 +19,8 @@ mod byte_str;
 #[doc(hidden)]
 #[cfg(feature = "cli")]
 pub mod cli;
+#[cfg(any(test, all(feature = "cli", feature = "diff")))]
+mod diff;
 #[cfg(feature = "cli")]
 pub mod file_path;
 mod formatter;

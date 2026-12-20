@@ -166,7 +166,7 @@ pub fn run(cmd: clap::Command) -> i32 {
                     continue;
                 }
 
-                print_diff(&content, &String::from_utf8_lossy(&buffer));
+                print_diff(&content, &buffer);
             }
         }
     }
@@ -191,11 +191,8 @@ fn write_stdout(content: &[u8]) {
 #[cfg(feature = "diff")]
 #[cold]
 #[inline(never)]
-fn print_diff(original: &[u8], formatted: &str) {
+fn print_diff(original: &[u8], formatted: &[u8]) {
     use std::io::BufWriter;
-
-    let content_as_str = String::from_utf8_lossy(original);
-    let diff = similar::TextDiff::from_lines(content_as_str.as_ref(), formatted);
 
     // lock STDERR once and buffer the lines, instead of writing each one
     #[cfg(feature = "color")]
@@ -205,13 +202,21 @@ fn print_diff(original: &[u8], formatted: &str) {
             // write the lines without colors, instead of letting the stream
             // remove them byte by byte, which also removes the control
             // characters of the content
-            write_diff(&diff, BufWriter::new(std::io::stderr().lock()))
+            write_diff(
+                original,
+                formatted,
+                BufWriter::new(std::io::stderr().lock()),
+            )
         } else {
-            write_colored_diff(&diff, BufWriter::new(stderr.lock()))
+            write_colored_diff(original, formatted, BufWriter::new(stderr.lock()))
         }
     };
     #[cfg(not(feature = "color"))]
-    let result = write_diff(&diff, BufWriter::new(std::io::stderr().lock()));
+    let result = write_diff(
+        original,
+        formatted,
+        BufWriter::new(std::io::stderr().lock()),
+    );
 
     if let Err(e) = result {
         // same behaviour as `anstream::eprint!`
@@ -224,17 +229,14 @@ fn print_diff(original: &[u8], formatted: &str) {
 /// Write the lines of a diff, each one after the sign of its change
 #[cfg(feature = "diff")]
 fn write_diff(
-    diff: &similar::TextDiff<'_, '_, str>,
+    original: &[u8],
+    formatted: &[u8],
     mut out: impl std::io::Write,
 ) -> std::io::Result<()> {
-    for change in diff.iter_all_changes() {
-        let sign = match change.tag() {
-            similar::ChangeTag::Delete => '-',
-            similar::ChangeTag::Insert => '+',
-            similar::ChangeTag::Equal => ' ',
-        };
-        write!(out, "{sign} {change}")?;
-    }
+    crate::diff::diff_lines(original, formatted, |change, line| {
+        out.write_all(&[change.sign(), b' '])?;
+        write_diff_line(&mut out, line)
+    })?;
     out.flush()
 }
 
@@ -242,22 +244,40 @@ fn write_diff(
 /// colored by it
 #[cfg(all(feature = "diff", feature = "color"))]
 fn write_colored_diff(
-    diff: &similar::TextDiff<'_, '_, str>,
+    original: &[u8],
+    formatted: &[u8],
     mut out: impl std::io::Write,
 ) -> std::io::Result<()> {
+    use crate::diff::Change;
+
     let bright_red = anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::BrightRed.into()));
     let bright_green = anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::BrightGreen.into()));
     let dimmed = anstyle::Style::new().dimmed();
 
-    for change in diff.iter_all_changes() {
-        let (sign, style) = match change.tag() {
-            similar::ChangeTag::Delete => ('-', bright_red),
-            similar::ChangeTag::Insert => ('+', bright_green),
-            similar::ChangeTag::Equal => (' ', dimmed),
+    crate::diff::diff_lines(original, formatted, |change, line| {
+        let style = match change {
+            Change::Delete => bright_red,
+            Change::Insert => bright_green,
+            Change::Equal => dimmed,
         };
-        write!(out, "{style}{sign} {change}{style:#}")?;
-    }
+        write!(out, "{style}")?;
+        out.write_all(&[change.sign(), b' '])?;
+        write_diff_line(&mut out, line)?;
+        write!(out, "{style:#}")
+    })?;
     out.flush()
+}
+
+/// Write a line of a diff, ending it with a newline if it has none, like
+/// the last line of a file can be
+#[cfg(feature = "diff")]
+fn write_diff_line(out: &mut impl std::io::Write, line: &[u8]) -> std::io::Result<()> {
+    out.write_all(line)?;
+    if matches!(line.last(), Some(b'\n' | b'\r')) {
+        Ok(())
+    } else {
+        out.write_all(b"\n")
+    }
 }
 
 /// Gather input files from arguments or stdin

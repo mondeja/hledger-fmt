@@ -457,6 +457,111 @@ fn diff_without_colors_keeps_control_characters() {
     }
 }
 
+/// The lines of the diffs are aligned like other diffs align them, with all
+/// kinds of changes: whitespace inside lines, tabs, CRLF line endings, blank
+/// lines added and changed, multiline comments and a last line without newline
+#[test]
+fn diff_of_journal_with_all_kinds_of_changes() {
+    let journal = concat!(
+        "commodity   1,000.00 USD   ; dollar\n",
+        "account assets:cash\r\n",
+        "\n",
+        "2025-01-01   *   (123)   Shop  ; title comment\n",
+        "  expenses:food     $10.00   ; food\n",
+        "  assets:cash\n",
+        "2025-01-02 Rent\n",
+        "    expenses:rent  $1,000.00\n",
+        "    assets:bank\n",
+        "   \n",
+        "comment\n",
+        "  multiline   comment   kept\n",
+        "end comment\n",
+        "2025-01-03 Last\n",
+        "\texpenses:misc  5 EUR\n",
+        "\tassets:cash",
+    );
+    let expected = concat!(
+        "- commodity   1,000.00 USD   ; dollar\n",
+        "- account assets:cash\r\n",
+        "+ commodity 1,000.00 USD  ; dollar\n",
+        "+ account assets:cash\n",
+        "  \n",
+        "- 2025-01-01   *   (123)   Shop  ; title comment\n",
+        "-   expenses:food     $10.00   ; food\n",
+        "+ 2025-01-01 * (123) Shop  ; title comment\n",
+        "+   expenses:food  $10.00  ; food\n",
+        "    assets:cash\n",
+        "+ \n",
+        "  2025-01-02 Rent\n",
+        "      expenses:rent  $1,000.00\n",
+        "      assets:bank\n",
+        "-    \n",
+        "+ \n",
+        "  comment\n",
+        "    multiline   comment   kept\n",
+        "  end comment\n",
+        "  2025-01-03 Last\n",
+        "- \texpenses:misc  5 EUR\n",
+        "- \tassets:cash\n",
+        "+     expenses:misc  5 EUR\n",
+        "+     assets:cash\n",
+    );
+
+    let dir = tempdir();
+    std::fs::write(dir.path().join("test.journal"), journal).unwrap();
+    let output = init_cmd(&dir)
+        .arg("--exit-zero-on-changes")
+        .env_remove("CLICOLOR_FORCE")
+        .output()
+        .unwrap();
+    assert!(output.stdout.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+}
+
+/// The last line of a journal without newline ends with a newline in diffs
+#[test]
+fn diff_of_last_line_without_newline() {
+    let dir = tempdir();
+    std::fs::write(
+        dir.path().join("test.journal"),
+        "2015-10-16 food\n  expenses:food     $10",
+    )
+    .unwrap();
+    let output = init_cmd(&dir)
+        .arg("--exit-zero-on-changes")
+        .env_remove("CLICOLOR_FORCE")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        concat!(
+            "  2015-10-16 food\n",
+            "-   expenses:food     $10\n",
+            "+   expenses:food  $10\n",
+        )
+    );
+}
+
+/// Diffs keep the bytes that are not valid UTF-8, like formatted contents
+#[test]
+fn diff_keeps_bytes_that_are_not_utf8() {
+    let dir = tempdir();
+    std::fs::write(
+        dir.path().join("test.journal"),
+        b"2015-10-16 food\n  expenses:food     $10  ; \xff\n",
+    )
+    .unwrap();
+    let output = init_cmd(&dir)
+        .arg("--exit-zero-on-changes")
+        .env_remove("CLICOLOR_FORCE")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.stderr,
+        b"  2015-10-16 food\n-   expenses:food     $10  ; \xff\n+   expenses:food  $10  ; \xff\n"
+    );
+}
+
 /// Diffs printed to STDERR when colors are forced have the lines colored by
 /// their changes and keep the control characters of the journal.
 #[cfg(feature = "color")]
