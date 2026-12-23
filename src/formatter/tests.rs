@@ -1096,6 +1096,44 @@ fn hash_inside_transaction_title() {
 }
 
 #[test]
+fn hash_inside_directives() {
+    // '#' only starts a comment at the beginning of a line, so inside a
+    // directive it is ordinary text
+    assert_noop_format(
+        r#"account Assets:foo#bar
+account Assets:Apt #4    ; comment with # inside
+payee Apt #4
+tag trip#1
+include 2026#01.journal
+commodity 1.000,00 "C#"
+P 2026-01-01 "C#" $1.35
+"#,
+    );
+}
+
+#[test]
+fn hash_note_after_directive_value() {
+    // hledger ignores the rest of the line after the value of these
+    // directives, so the note is kept as it was written
+    let formatted = r#"P 2026-01-01 EUR $1.35 # ecb rate
+P 2026-01-02 EUR $1.36             ; manual
+D $1,000.00   # default
+Y 2026 # year
+decimal-mark . # mark
+"#;
+    assert_format(
+        r#"P 2026-01-01 EUR $1.35 # ecb rate
+P 2026-01-02 EUR $1.36 ; manual
+D $1,000.00   # default
+Y 2026 # year
+decimal-mark . # mark
+"#,
+        formatted,
+    );
+    assert_noop_format(formatted);
+}
+
+#[test]
 fn transaction_title_comment_without_spaces_around_semicolon() {
     // the ';' is never part of the title, even when no space follows it
     let expected = r"2026-01-01 * NO SPACE  ;comment

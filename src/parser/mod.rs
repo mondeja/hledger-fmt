@@ -746,7 +746,9 @@ fn parse_directive<'a, S: JournalSink<'a>>(
     let mut content_chars_count = 0;
     while end < line_length {
         let c = line[end];
-        if c == b'#' || c == b';' {
+        // '#' only opens a comment at the start of a line, so inside a
+        // directive it is part of the content
+        if c == b';' {
             break;
         }
         content_chars_count += usize::from(c & 0b1100_0000 != 0b1000_0000);
@@ -769,14 +771,7 @@ fn parse_directive<'a, S: JournalSink<'a>>(
 
     let content = &line[start..content_end];
     if name == b"include" {
-        // hledger reads the files until a `;` comment, so they can have `#`
-        let files = &line[start..];
-        let files = memchr::memchr(b';', files).map_or(files, |comment| &files[..comment]);
-        let end = files
-            .iter()
-            .rposition(|byte| !byte.is_ascii_whitespace())
-            .map_or(0, |last| last + 1);
-        sink.include(&files[..end], &mut data.decimal_marks);
+        sink.include(content, &mut data.decimal_marks);
     } else {
         data.decimal_marks.read_directive(name, content);
     }
