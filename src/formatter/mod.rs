@@ -270,7 +270,11 @@ impl<'a> JournalSink<'a> for FormatterSink<'_> {
     }
 
     #[inline]
-    fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: u16) {
+    fn directives_group(
+        &mut self,
+        nodes: &mut Vec<DirectiveNode<'a>>,
+        max_name_content_len: usize,
+    ) {
         format_directives_group(&mut self.buffer, nodes, max_name_content_len, self.crlf);
         self.node_written();
     }
@@ -334,7 +338,7 @@ fn format_multiline_comment(buffer: &mut Vec<u8>, content: &[u8], ended: bool, c
 fn format_directives_group(
     buffer: &mut Vec<u8>,
     nodes: &[DirectiveNode],
-    max_name_content_len: u16,
+    max_name_content_len: usize,
     crlf: bool,
 ) {
     for node in nodes {
@@ -353,9 +357,7 @@ fn format_directives_group(
                 if let Some(comment) = comment {
                     push_spaces(
                         buffer,
-                        2 + max_name_content_len as usize
-                            - *name_chars_count as usize
-                            - *content_chars_count as usize,
+                        2 + max_name_content_len - *name_chars_count - *content_chars_count,
                     );
                     buffer.push(comment.prefix as u8);
                     buffer.extend_from_slice(&comment.content);
@@ -370,7 +372,7 @@ fn format_directives_group(
             DirectiveNode::SingleLineComment(IndentedComment {
                 content, prefix, ..
             }) => {
-                push_spaces(buffer, max_name_content_len as usize + 3);
+                push_spaces(buffer, max_name_content_len + 3);
                 buffer.push(*prefix as u8);
                 buffer.extend_from_slice(content);
                 push_newline(buffer, crlf);

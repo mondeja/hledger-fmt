@@ -40,8 +40,8 @@ pub enum JournalCstNode<'a> {
     DirectivesGroup {
         /// Directives in the group
         nodes: Vec<DirectiveNode<'a>>,
-        /// Maximum length of the directive name + content (u16 max: 65,535 - more than sufficient)
-        max_name_content_len: u16,
+        /// Maximum length of the directive name + content
+        max_name_content_len: usize,
     },
 
     /// A transaction.
@@ -120,9 +120,9 @@ pub struct Directive<'a> {
     /// Comment associated with the directive
     pub comment: Option<InlineComment<'a>>,
     /// Cached character count for name
-    pub(crate) name_chars_count: u16,
+    pub(crate) name_chars_count: usize,
     /// Cached character count for content
-    pub(crate) content_chars_count: u16,
+    pub(crate) content_chars_count: usize,
 }
 
 /// A directive or a single line comment
@@ -253,8 +253,8 @@ pub enum TransactionNode<'a> {
 struct ParserTempData<'a> {
     /// Directives group nodes
     directives_group_nodes: Vec<DirectiveNode<'a>>,
-    /// Maximum length of the directive names + contents (u16 max: 65,535 - more than sufficient)
-    directives_group_max_name_content_len: u16,
+    /// Maximum length of the directive names + contents
+    directives_group_max_name_content_len: usize,
     /// Title of the current transaction, none outside transactions
     transaction_title: Option<&'a [u8]>,
     /// Transaction title comment
@@ -300,7 +300,7 @@ pub(crate) trait JournalSink<'a> {
     fn empty_line(&mut self);
     fn single_line_comment(&mut self, comment: IndentedComment<'a>);
     fn multiline_comment(&mut self, content: ByteStr<'a>, ended: bool);
-    fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: u16);
+    fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: usize);
     fn transaction(
         &mut self,
         title: TransactionTitle<'a>,
@@ -374,7 +374,7 @@ impl<'a> JournalSink<'a> for IncludedJournalSink<'_, '_, '_> {
     fn directives_group(
         &mut self,
         _nodes: &mut Vec<DirectiveNode<'a>>,
-        _max_name_content_len: u16,
+        _max_name_content_len: usize,
     ) {
     }
 
@@ -426,7 +426,11 @@ impl<'a> JournalSink<'a> for JournalFile<'a> {
     #[inline]
     // drain instead of `mem::take` to keep the parser vector capacity
     #[allow(clippy::drain_collect)]
-    fn directives_group(&mut self, nodes: &mut Vec<DirectiveNode<'a>>, max_name_content_len: u16) {
+    fn directives_group(
+        &mut self,
+        nodes: &mut Vec<DirectiveNode<'a>>,
+        max_name_content_len: usize,
+    ) {
         // copy the nodes, so the parser keeps the vector capacity for the
         // next group instead of growing a new vector from zero
         self.push(JournalCstNode::DirectivesGroup {
@@ -485,7 +489,7 @@ impl<'a> JournalSink<'a> for DiscardSink {
     fn directives_group(
         &mut self,
         _nodes: &mut Vec<DirectiveNode<'a>>,
-        _max_name_content_len: u16,
+        _max_name_content_len: usize,
     ) {
     }
 
@@ -815,12 +819,12 @@ fn save_directive<'a>(
             name,
             content,
             comment,
-            name_chars_count: name_length as u16,
-            content_chars_count: content_len as u16,
+            name_chars_count: name_length,
+            content_chars_count: content_len,
         }));
     data.directives_group_max_name_content_len = data
         .directives_group_max_name_content_len
-        .max((content_len + name_length) as u16);
+        .max(content_len + name_length);
 }
 
 #[cfg_attr(

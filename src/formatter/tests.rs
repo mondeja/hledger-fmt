@@ -1385,6 +1385,16 @@ fn entry_values_longer_than_u16_max_bytes() {
 }
 
 #[test]
+fn directive_with_comment_longer_than_u16_max() {
+    // the widths used to align the comments of the directives were stored as
+    // u16, so the sum of the lengths of a name and a content longer than
+    // 65,535 chars wrapped around and the padding computation underflowed
+    let content = format!("account {}  ; c\n", "x".repeat(65_530));
+    let formatted = format_bytes(content.as_bytes(), &FormatJournalOptions::default()).unwrap();
+    assert!(formatted == content.as_bytes());
+}
+
+#[test]
 fn formatting_fuzz_corpus_is_idempotent_and_only_changes_whitespace() {
     let mut paths: Vec<_> = std::fs::read_dir("fuzz/corpus")
         .unwrap()
